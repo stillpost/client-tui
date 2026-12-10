@@ -1,0 +1,16 @@
+[package]
+name = "stillpost-tui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Stillpost terminal client (ratatui) for PAMP."
+repository = "https://github.com/stillpost/client-tui"
+
+[[bin]]
+name = "stillpost-tui"
+path = "src/main.rs"
+
+[dependencies]
+stillpost-client = { version = "0.1.0", path = "../client" }
+ratatui = "0.29"
