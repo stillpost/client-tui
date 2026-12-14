@@ -456,5 +456,14 @@ async fn a_second_device_pairs_through_the_keymap() {
             laptop.account_id().unwrap(),
             alice.client.lock().unwrap().account_id().unwrap()
         );
+        // The phone's poll accepts the laptop's own-device session; this
+        // account's own devices never show as a peer.
+        poll::poll_once(&alice.client, &url, None);
+        assert_eq!(
+            alice.client.lock().unwrap().peer_accounts().len(),
+            1,
+            "a session with the laptop exists"
+        );
+        assert!(alice.peers().is_empty(), "and it is not listed as a peer");
     });
 }

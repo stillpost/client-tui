@@ -19,6 +19,8 @@ pub enum PollEvent {
     Intro(AccountId, String),
     /// A message from a peer we know.
     Text(AccountId, String),
+    /// A message another of this account's devices sent to a peer.
+    Sent(AccountId, String),
     /// Everything went fine and there was nothing new.
     Quiet,
     /// A refusal worth showing; the poll continues next tick.
@@ -102,6 +104,11 @@ pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>)
                 }
             }
         }
+    }
+    // What this account's other devices sent arrives as transcripts on
+    // the own-account sessions, read above with the other peers.
+    for (peer, text) in c.synced_sent.drain(..) {
+        out.push(PollEvent::Sent(peer, text));
     }
     if out.is_empty() {
         out.push(PollEvent::Quiet);

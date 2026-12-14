@@ -122,8 +122,10 @@ impl App {
     /// not yet in the contact list: shown as unnamed peers.
     pub fn sessions_without_contact(&self) -> Vec<String> {
         let c = self.client.lock().expect("client lock");
+        let me = c.account_id().ok();
         c.peer_accounts()
             .iter()
+            .filter(|a| Some(**a) != me)
             .map(|a| a.iter().map(|b| format!("{b:02x}")).collect::<String>())
             .filter(|p| !c.contacts.contains_key(p))
             .collect()

@@ -65,6 +65,8 @@ stillpost-tui --pair <code> --store DIR --new laptop
 It joins and waits; back on the first device, `:pair accept` adds it.
 The new device opens its own sessions with every contact's devices, so
 each device sends on its own keys and every device of yours receives.
+What one of your devices sends shows on the others, and in rooms each
+device is a member of its own.
 
 ## No camera, so: paste
 

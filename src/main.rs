@@ -271,6 +271,11 @@ fn run(
                         app.set_status("new mail");
                         app.dirty = true;
                     }
+                    poll::PollEvent::Sent(peer, text) => {
+                        let hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+                        app.log(&hex, false, &text);
+                        app.dirty = true;
+                    }
                     poll::PollEvent::Quiet => {}
                     poll::PollEvent::Failed(why) => {
                         app.set_status(why);
