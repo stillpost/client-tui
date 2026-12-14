@@ -42,6 +42,15 @@ copying. **Stillcode scanning is the Android client's path**: that is
 where a camera exists, and where the symbology's reader earns its
 keep; the TUI deliberately stops at paste and art.
 
+## Homes that go quiet
+
+Every poll checks each pinned home's canary and seizure disclosures
+(relay draft, "Canary and seizure disclosure"). A home that has never
+published a canary is noted; once one has been seen, a canary that goes
+missing, falls past the 48-hour deadline, moves backwards or fails to
+verify under the pinned key opens a HOME REFUSED notice. That is the
+draft's "refuse loudly and migrate": move to another home.
+
 ## What the bench covers
 
 Everything the library does for one-to-one, wired to keys: setup,

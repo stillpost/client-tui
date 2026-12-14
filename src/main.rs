@@ -265,6 +265,16 @@ fn run(
                         app.set_status(why);
                         app.dirty = true;
                     }
+                    poll::PollEvent::Home(why) => {
+                        // Loud, but once per distinct refusal: the poll
+                        // repeats it every tick.
+                        if app.home_alert.as_deref() != Some(why.as_str()) {
+                            app.show_notice(format!("HOME REFUSED\n\n{why}"));
+                            app.home_alert = Some(why.clone());
+                        }
+                        app.set_status(format!("home refused: {why}"));
+                        app.dirty = true;
+                    }
                 }
             }
         }

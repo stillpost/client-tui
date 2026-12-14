@@ -25,9 +25,13 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 async fn relay() -> String {
+    relay_with(stillpost_relay::Relay::new()).await
+}
+
+async fn relay_with(relay: stillpost_relay::Relay) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let relay = stillpost_relay::Relay::new().with_merge_delay(0);
+    let relay = relay.with_merge_delay(0);
     tokio::spawn(async move {
         axum::serve(listener, relay.router()).await.unwrap();
     });
@@ -244,4 +248,36 @@ async fn quit_keys_leave_cleanly() {
     let (mut alice, _base) = account("quit3", &url, [0xf3; 32]);
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert!(!keys::handle(&mut alice, ctrl_c, &wake()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_canary_is_shown_loudly() {
+    use stillpost_client::protocol::Statement;
+    const SEED: [u8; 153] = [0x4d; 153];
+    let bucket = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 60;
+    let with_canary = stillpost_relay::Relay::new().with_home_key(&SEED).unwrap();
+    with_canary
+        .publish_statement(Statement::Canary { bucket })
+        .unwrap();
+    let url = relay_with(with_canary).await;
+    let (alice, _base) = account("canary", &url, [0xc1; 32]);
+    assert!(alice.client.lock().unwrap().pinned_home_key.is_some());
+    let events = tokio::task::block_in_place(|| poll::poll_once(&alice.client, &url, None));
+    assert!(
+        !events.iter().any(|e| matches!(e, PollEvent::Home(_))),
+        "a current canary is quiet"
+    );
+    // The same home (same key) with its canary gone.
+    let silent = relay_with(stillpost_relay::Relay::new().with_home_key(&SEED).unwrap()).await;
+    let events = tokio::task::block_in_place(|| poll::poll_once(&alice.client, &silent, None));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, PollEvent::Home(w) if w.contains("canary gone"))),
+        "silence after a canary is a loud refusal: {events:?}"
+    );
 }

@@ -67,6 +67,8 @@ pub struct App {
     pub status: String,
     /// The single-line notice, shown until a key is pressed.
     pub notice: Option<String>,
+    /// The last home refusal shown, so a repeating one is not re-shown.
+    pub home_alert: Option<String>,
     /// Line input for Compose / Command / Paste.
     pub input: String,
     /// Set when a redraw is needed (every key sets it; the poller sets
@@ -91,6 +93,7 @@ impl App {
             logs: BTreeMap::new(),
             status: String::new(),
             notice: None,
+            home_alert: None,
             input: String::new(),
             dirty: true,
         }

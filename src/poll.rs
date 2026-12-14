@@ -23,6 +23,10 @@ pub enum PollEvent {
     Quiet,
     /// A refusal worth showing; the poll continues next tick.
     Failed(String),
+    /// A home whose canary went missing, late or backwards, or one that
+    /// disclosed a seizure: shown loudly (relay draft, "Canary and
+    /// seizure disclosure": "clients MUST refuse loudly and migrate").
+    Home(String),
 }
 
 /// Pulls everything once: the intro mailbox for new peers, then every
@@ -32,6 +36,32 @@ pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>)
     let mut out = Vec::new();
     let mut c = client.lock().expect("client lock");
     let transport = HttpTransport::new(relay);
+    // The canary first, on each pinned home: a refused home is news
+    // before any mail is.
+    let homes: Vec<(&str, bool)> = [
+        (relay, c.pinned_home_key.is_some()),
+        (
+            second.unwrap_or(""),
+            second.is_some() && c.second_home_key.is_some(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, pinned)| *pinned)
+    .collect();
+    for (url, _) in homes {
+        let t = HttpTransport::new(url);
+        match c.check_home(&t) {
+            Ok(health) if !health.disclosed.is_empty() => out.push(PollEvent::Home(format!(
+                "{url} disclosed a seizure of {} mailbox(es); affected sessions rotate on next contact",
+                health.disclosed.len()
+            ))),
+            Ok(_) => {}
+            Err(stillpost_client::client::Error::Transport(e)) => {
+                out.push(PollEvent::Failed(format!("canary: {e}")))
+            }
+            Err(e) => out.push(PollEvent::Home(format!("{url}: {e}"))),
+        }
+    }
     // The intro mailbox first: a new peer's first message, with the
     // session announcement inside (relay draft, "Intro mailbox").
     match c.receive_intro(&transport) {
