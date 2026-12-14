@@ -115,6 +115,28 @@ pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>)
 
 /// The background worker: sleeps, polls, tells the UI. `wake` makes
 /// the next poll immediate (the manual-refresh key sets it).
+/// Probes a pinned home (relay draft, "Probes"): a broken expectation
+/// is a loud `Home` event, an unreachable home a quiet failure.
+pub fn probe_once(client: &Arc<Mutex<Client>>, relay: &str) -> Vec<PollEvent> {
+    let mut out = Vec::new();
+    let mut c = client.lock().expect("client lock");
+    // The probe's log check runs against the first home's pin, so the
+    // first home is the one probed.
+    match c.probe(&HttpTransport::new(relay)) {
+        Ok(report) => {
+            for v in report.violations {
+                out.push(PollEvent::Home(format!("{relay}: probe: {v}")));
+            }
+        }
+        Err(e) => out.push(PollEvent::Failed(format!("probe: {e}"))),
+    }
+    out
+}
+
+/// Polls between probes: at the default 10 seconds, a probe every five
+/// minutes, so probes stay a small share of the traffic they hide in.
+pub const POLLS_PER_PROBE: u64 = 30;
+
 pub fn spawn(
     client: Arc<Mutex<Client>>,
     relay: String,
@@ -124,8 +146,13 @@ pub fn spawn(
     tx: std::sync::mpsc::Sender<Vec<PollEvent>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let mut round: u64 = 0;
         loop {
-            let events = poll_once(&client, &relay, second.as_deref());
+            let mut events = poll_once(&client, &relay, second.as_deref());
+            if round % POLLS_PER_PROBE == 0 {
+                events.extend(probe_once(&client, &relay));
+            }
+            round += 1;
             let _ = tx.send(events);
             let tick = Duration::from_secs(seconds.max(1));
             let step = Duration::from_millis(200);

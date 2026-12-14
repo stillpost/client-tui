@@ -51,6 +51,11 @@ missing, falls past the 48-hour deadline, moves backwards or fails to
 verify under the pinned key opens a HOME REFUSED notice. That is the
 draft's "refuse loudly and migrate": move to another home.
 
+Every thirtieth poll also probes the first home (relay draft,
+"Probes"): a deposit under a bogus capability must be refused, and this
+account's own record must come back from the transparency log as it was
+published. A broken expectation opens the same notice.
+
 ## What the bench covers
 
 Everything the library does for one-to-one, wired to keys: setup,

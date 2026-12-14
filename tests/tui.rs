@@ -281,3 +281,11 @@ async fn a_silent_canary_is_shown_loudly() {
         "silence after a canary is a loud refusal: {events:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_home_probes_clean() {
+    let url = relay().await;
+    let (alice, _base) = account("probe", &url, [0xc7; 32]);
+    let events = tokio::task::block_in_place(|| poll::probe_once(&alice.client, &url));
+    assert!(events.is_empty(), "{events:?}");
+}
