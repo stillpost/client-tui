@@ -29,6 +29,10 @@ pub enum PollEvent {
     /// disclosed a seizure: shown loudly (relay draft, "Canary and
     /// seizure disclosure": "clients MUST refuse loudly and migrate").
     Home(String),
+    /// Something the client says the user must be told (a pending or
+    /// vetoed locator change, a lease running out, an abuse report, an
+    /// empty one-time spool): shown once as a notice.
+    Notice(String),
 }
 
 /// Pulls everything once: the intro mailbox for new peers, then every
@@ -114,8 +118,79 @@ pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>)
     for (peer, text) in c.synced_received.drain(..) {
         out.push(PollEvent::Text(peer, text));
     }
+    // Equivocation evidence breaks a home for good (relay draft,
+    // "Divergence receipts"; locator draft, "Split views").
+    if !c.broken_homes.is_empty() {
+        out.push(PollEvent::Home(
+            "a home signed two receipts that disagree: its key is broken; replace the home".into(),
+        ));
+    }
+    if !c.refused_logs.is_empty() {
+        out.push(PollEvent::Home(
+            "a home's transparency log showed two views: refused; replace the home".into(),
+        ));
+    }
+    for n in c.notices.drain(..) {
+        out.push(PollEvent::Notice(n));
+    }
     if out.is_empty() {
         out.push(PollEvent::Quiet);
+    }
+    out
+}
+
+/// The account's upkeep, run every few minutes with the probe:
+///
+/// - the rekey timer (core draft, "Healing triggers": a session past its
+///   day limit is rekeyed even when nothing is sent);
+/// - the one-time spool, refilled when half used (core draft, "One-time
+///   prekey spool");
+/// - the account's own record, checked for a staged change this device
+///   did not make, which is vetoed (locator draft, "Staged updates");
+/// - log heads gossiped to contacts on the same log (locator draft,
+///   "In-band gossip");
+/// - this device's lease, warned about a week ahead (devices draft);
+/// - the sync blob, pulled and pushed (devices draft, "Sync blob").
+///
+/// Record changes here are device-signed: the poller holds no root key.
+pub fn upkeep_once(client: &Arc<Mutex<Client>>, relay: &str) -> Vec<PollEvent> {
+    let mut out = Vec::new();
+    let mut c = client.lock().expect("client lock");
+    let t = HttpTransport::new(relay);
+    if let Err(e) = c.heal_due(&t) {
+        out.push(PollEvent::Failed(format!("rekey: {e}")));
+    }
+    if c.spool_low() {
+        if let Err(e) = c.refill_spool(None, &t) {
+            out.push(PollEvent::Failed(format!("spool: {e}")));
+        }
+    }
+    if let Some(w) = c.spool_warning() {
+        out.push(PollEvent::Notice(w));
+    }
+    match c.check_own_record(None, &t) {
+        Ok(Some(line)) => out.push(PollEvent::Notice(line)),
+        Ok(None) => {}
+        Err(e) => out.push(PollEvent::Failed(format!("own record: {e}"))),
+    }
+    let _ = c.gossip_heads(&t);
+    if let Some(w) = c.lease_warning() {
+        out.push(PollEvent::Notice(w));
+    }
+    if let Err(e) = c.pull_sync() {
+        out.push(PollEvent::Failed(format!("sync: {e}")));
+    }
+    let _ = c.push_sync();
+    // This interface has no call engine: every call offer gets its
+    // obligatory reply, a hangup (calls draft, "Signalling").
+    let declined = c.decline_pending_calls(&t);
+    if declined > 0 {
+        out.push(PollEvent::Notice(format!(
+            "declined {declined} call(s): this client does not do calls"
+        )));
+    }
+    for n in c.notices.drain(..) {
+        out.push(PollEvent::Notice(n));
     }
     out
 }
@@ -160,6 +235,7 @@ pub fn spawn(
                 let mut events = poll_once(&client, relay, homes.get(1).map(String::as_str));
                 if round % POLLS_PER_PROBE == 0 {
                     events.extend(probe_once(&client, relay));
+                    events.extend(upkeep_once(&client, relay));
                 }
                 round += 1;
                 let _ = tx.send(events);

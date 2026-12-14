@@ -77,6 +77,8 @@ pub struct App {
     pub hops: Vec<stillpost_client::OnionHop>,
     /// The last home refusal shown, so a repeating one is not re-shown.
     pub home_alert: Option<String>,
+    /// Client notices already shown.
+    pub seen_notices: Vec<String>,
     /// Line input for Compose / Command / Paste.
     pub input: String,
     /// Set when a redraw is needed (every key sets it; the poller sets
@@ -103,6 +105,7 @@ impl App {
             notice: None,
             pending_home: None,
             home_alert: None,
+            seen_notices: Vec::new(),
             hops: Vec::new(),
             input: String::new(),
             dirty: true,

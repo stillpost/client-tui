@@ -474,6 +474,87 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 app.show_notice(":names failed (store error)");
             }
         }
+        "report" => {
+            // Content draft, "Abuse reporting": the last message received
+            // in the open conversation goes back, verbatim with its
+            // franking tag, to the sender's own devices.
+            let Some(peer_hex) = app.open.clone() else {
+                app.show_notice("open a conversation first");
+                return true;
+            };
+            let Some(relay) = first_home(app) else {
+                return true;
+            };
+            let mut c = app.client.lock().expect("client lock");
+            let last = c.messages.iter().rposition(|m| {
+                m.peer == peer_hex && m.direction == "in" && !m.envelope_hash.is_empty()
+            });
+            let outcome = match last {
+                Some(i) => c
+                    .report_message(i, &HttpTransport::new(&relay))
+                    .map(|_| "reported the last message to the account that sent it".to_string()),
+                None => Ok("no received message to report here".to_string()),
+            };
+            drop(c);
+            match outcome {
+                Ok(s) => app.show_notice(s),
+                Err(e) => app.show_notice(format!("report failed: {e}")),
+            }
+        }
+        "revoke" => {
+            // Core draft, "Revocation": retired (default) or compromised
+            // (adds the remote-wipe request and rekeys every contact).
+            let Some(id) = args.first().and_then(|h| {
+                let b: Vec<u8> = (0..h.len())
+                    .step_by(2)
+                    .filter_map(|i| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()))
+                    .collect();
+                <[u8; 16]>::try_from(b).ok()
+            }) else {
+                app.show_notice(":revoke DEVICE-ID-HEX [compromised]  (:devices lists them)");
+                return true;
+            };
+            let compromised = args.get(1).map(String::as_str) == Some("compromised");
+            let Some(relay) = first_home(app) else {
+                return true;
+            };
+            let authority = app.authority.as_ref();
+            let mut c = app.client.lock().expect("client lock");
+            let r = c.remove_device(&id, compromised, authority, &HttpTransport::new(&relay));
+            drop(c);
+            match r {
+                Ok(()) => app.show_notice(if compromised {
+                    "device revoked as compromised: wipe requested, every contact session rekeyed"
+                } else {
+                    "device retired"
+                }),
+                Err(e) => app.show_notice(format!("revoke failed: {e}")),
+            }
+        }
+        "devices" => {
+            let c = app.client.lock().expect("client lock");
+            let lines: Vec<String> = c
+                .my_locator_record()
+                .map(|r| {
+                    r.roster
+                        .devices
+                        .iter()
+                        .map(|d| {
+                            let id: String =
+                                d.device_id.iter().map(|b| format!("{b:02x}")).collect();
+                            let status = match d.status {
+                                1 => "active",
+                                2 => "retired",
+                                _ => "revoked",
+                            };
+                            format!("{id}  {status}")
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            drop(c);
+            app.show_notice(format!("DEVICES\n\n{}", lines.join("\n")));
+        }
         "backup" => {
             if args.len() != 2 {
                 app.show_notice(":backup <password> <path>");
@@ -496,7 +577,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}

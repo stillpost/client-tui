@@ -89,6 +89,8 @@ fn print_help() {
          \n\
            --new NAME            create an account (the phrase prints once)\n\
            --recover PHRASE      recover an account from its phrase\n\
+                                 (`--recover -` asks for it without echo and\n\
+                                 keeps it out of your shell history)\n\
            --store DIR           where the account lives (default: ~/.stillpost-tui)\n\
            --poll SECONDS        background poll interval (default 10)\n\
            --hops URL[,URL]      send every message through these onion hops\n\
@@ -152,9 +154,37 @@ fn main() {
             }
         };
         (client, None)
-    } else if let Some(phrase) = &args.recover_phrase {
+    } else if let Some(given) = &args.recover_phrase {
+        // `--recover -` reads the phrase without echoing it, so it lands
+        // in no shell history (devices draft: the phrase is never
+        // stored, by the client or on its behalf).
+        let typed;
+        let phrase = if given == "-" {
+            match read_hidden("  Recovery phrase (not shown as you type): ") {
+                Some(p) => {
+                    typed = p;
+                    &typed
+                }
+                None => return,
+            }
+        } else {
+            given
+        };
         match Client::recover(config.clone(), phrase) {
-            Ok((client, authority)) => (client, Some(authority)),
+            Ok((mut client, authority)) => {
+                // A restored device revokes the lost one (architecture
+                // draft, "Backup and migration"): through the home given
+                // with --relay, where the account's record is logged.
+                if let Some(home) = client.homes().first().cloned() {
+                    match client
+                        .recover_account(&authority, &stillpost_client::HttpTransport::new(&home))
+                    {
+                        Ok(n) => eprintln!("  recovered: {n} earlier device(s) revoked"),
+                        Err(e) => eprintln!("  could not revoke earlier devices yet: {e}"),
+                    }
+                }
+                (client, Some(authority))
+            }
             Err(e) => {
                 eprintln!("recover failed: {e}");
                 return;
@@ -169,9 +199,18 @@ fn main() {
             Ok((client, authority, phrase)) => {
                 // The phrase exists only here. Print it before the TUI
                 // takes the screen (core draft, "Backup and migration").
+                // Architecture draft: the phrase is a single point of
+                // failure and the only way back from a lost device, and
+                // clients MUST explain this. It is shown once, never
+                // stored, never copied and never sent.
                 eprintln!();
                 eprintln!("  Recovery phrase (write it down, shown once):");
                 eprintln!("  {phrase}");
+                eprintln!();
+                eprintln!("  This phrase is your account. It is the only way back if you lose");
+                eprintln!("  every device, and anyone who has it can take the account over.");
+                eprintln!("  Write it on paper and keep it somewhere safe. This client does not");
+                eprintln!("  store it, copy it or send it anywhere, and cannot show it again.");
                 eprintln!();
                 eprintln!("  Press Enter to open the client...");
                 let _ =
@@ -281,6 +320,15 @@ fn run(
                         app.set_status(why);
                         app.dirty = true;
                     }
+                    poll::PollEvent::Notice(what) => {
+                        // Once per distinct line: upkeep repeats some.
+                        if !app.seen_notices.contains(&what) {
+                            app.show_notice(what.clone());
+                            app.seen_notices.push(what.clone());
+                        }
+                        app.set_status(what);
+                        app.dirty = true;
+                    }
                     poll::PollEvent::Home(why) => {
                         // Loud, but once per distinct refusal: the poll
                         // repeats it every tick.
@@ -295,4 +343,34 @@ fn run(
             }
         }
     }
+}
+
+/// Reads a line from the terminal without echoing it. `None` on Ctrl-C
+/// or when the terminal cannot be put in raw mode.
+fn read_hidden(prompt: &str) -> Option<String> {
+    use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use ratatui::crossterm::terminal;
+    eprint!("{prompt}");
+    terminal::enable_raw_mode().ok()?;
+    let mut out = String::new();
+    let result = loop {
+        let Ok(Event::Key(k)) = event::read() else {
+            continue;
+        };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        match k.code {
+            KeyCode::Enter => break Some(out),
+            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break None,
+            KeyCode::Backspace => {
+                out.pop();
+            }
+            KeyCode::Char(c) => out.push(c),
+            _ => {}
+        }
+    };
+    let _ = terminal::disable_raw_mode();
+    eprintln!();
+    result
 }

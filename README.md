@@ -11,9 +11,15 @@ stillpost-tui --new alice
 # An existing store:
 stillpost-tui --store ~/.stillpost-tui
 
-# Recover from a phrase into a fresh store:
-stillpost-tui --recover "the phrase words ..." --store DIR
+# Recover from a phrase into a fresh store (`-` asks for the phrase
+# without echo, keeping it out of your shell history):
+stillpost-tui --recover - --store DIR --relay https://home.example
 ```
+
+Recovering revokes every earlier device of the account and publishes a
+new record with a new contact code: the drafts require a restored
+device to revoke the one that was lost. The phrase is shown once when
+the account is made, and this client never stores, copies or sends it.
 
 ## Homes
 
@@ -49,8 +55,18 @@ Both worlds at once: `j`/`k` or the arrows move, `Enter` opens, `i`
 writes, `Esc` backs out, `Tab` switches panes, `:` opens the command
 line. Commands: `:add` paste a contact code, `:mycode` show this
 account's code as Stillcode art, `:names <hex prefix> <name>` name a
-peer, `:publish` re-publish the locator, `:backup <password> <path>`,
-`:help`, `:quit`. `q` or Ctrl-C leaves.
+peer, `:publish` re-publish the locator, `:report` report the last
+message received in the open conversation to the account that sent it,
+`:devices` list this account's devices, `:revoke ID [compromised]`
+retire a device (or revoke it as compromised: a wipe request and a
+rekey of every contact), `:backup <password> <path>`, `:help`, `:quit`.
+`q` or Ctrl-C leaves.
+
+In the background the client keeps the account in order. It refills
+its one-time keys and rekeys sessions that are due. It vetoes changes
+to its record that none of its devices made, and keeps the sync blob
+current. It warns when this device's lease is running out. Call offers
+are answered with a hangup, because this client has no call engine.
 
 ## Another device
 
