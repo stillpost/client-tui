@@ -139,8 +139,6 @@ pub const POLLS_PER_PROBE: u64 = 30;
 
 pub fn spawn(
     client: Arc<Mutex<Client>>,
-    relay: String,
-    second: Option<String>,
     seconds: u64,
     wake: Arc<AtomicBool>,
     tx: std::sync::mpsc::Sender<Vec<PollEvent>>,
@@ -148,12 +146,17 @@ pub fn spawn(
     std::thread::spawn(move || {
         let mut round: u64 = 0;
         loop {
-            let mut events = poll_once(&client, &relay, second.as_deref());
-            if round % POLLS_PER_PROBE == 0 {
-                events.extend(probe_once(&client, &relay));
+            // The account's homes as they are now: the user adds and
+            // removes them while the poller runs. No home, no traffic.
+            let homes: Vec<String> = client.lock().expect("client lock").homes().to_vec();
+            if let Some(relay) = homes.first() {
+                let mut events = poll_once(&client, relay, homes.get(1).map(String::as_str));
+                if round % POLLS_PER_PROBE == 0 {
+                    events.extend(probe_once(&client, relay));
+                }
+                round += 1;
+                let _ = tx.send(events);
             }
-            round += 1;
-            let _ = tx.send(events);
             let tick = Duration::from_secs(seconds.max(1));
             let step = Duration::from_millis(200);
             let mut waited = Duration::ZERO;

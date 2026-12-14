@@ -48,6 +48,76 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         },
         Mode::List | Mode::Conversation => handle_browse(app, key, wake),
         Mode::Notice => true,
+        Mode::ConfirmHome => handle_confirm_home(app, key),
+    }
+}
+
+/// The trust prompt for a looked-up home: `r` trusts and registers, `t`
+/// trusts only, `n` or Esc cancels.
+fn handle_confirm_home(app: &mut App, key: KeyEvent) -> bool {
+    let Some((found, registered)) = app.pending_home.clone() else {
+        app.mode = Mode::List;
+        return true;
+    };
+    let register = match key.code {
+        KeyCode::Char('r') if !registered => true,
+        KeyCode::Char('t') => false,
+        KeyCode::Char('n') | KeyCode::Esc => {
+            app.pending_home = None;
+            app.notice = None;
+            app.mode = Mode::List;
+            app.set_status("home not added");
+            return true;
+        }
+        _ => return true,
+    };
+    app.pending_home = None;
+    app.notice = None;
+    app.mode = Mode::List;
+    let mut c = app.client.lock().expect("client lock");
+    let trusted = crate::homes::trust(&mut c, &found);
+    drop(c);
+    match trusted {
+        Ok(place) => {
+            app.set_status(format!("trusted {} as home {}", found.url, place + 1));
+            if register {
+                publish(app);
+            }
+        }
+        Err(e) => app.show_notice(format!("could not add {}: {e}", found.url)),
+    }
+    true
+}
+
+/// The account's first home, or a notice saying there is none.
+fn first_home(app: &mut App) -> Option<String> {
+    let home = app
+        .client
+        .lock()
+        .expect("client lock")
+        .primary_home()
+        .map(str::to_string);
+    if home.is_none() {
+        app.show_notice("this account has no homes yet: :home add ADDRESS");
+    }
+    home
+}
+
+/// Publishes the account's record over all its homes (needs the root
+/// authority, held only in a session begun with --new or --recover).
+fn publish(app: &mut App) {
+    let Some(authority) = app.authority.as_ref() else {
+        app.show_notice(
+            "publishing your record needs your recovery phrase: restart with --recover",
+        );
+        return;
+    };
+    let mut c = app.client.lock().expect("client lock");
+    let outcome = crate::homes::publish(&mut c, authority);
+    drop(c);
+    match outcome {
+        Ok(n) => app.set_status(format!("record published at {n} home(s)")),
+        Err(e) => app.show_notice(format!("publish refused: {e}")),
     }
 }
 
@@ -108,7 +178,9 @@ fn send_first_message(app: &mut App, text: &str) {
             return;
         }
     };
-    let relay = app.config.relay.clone();
+    let Some(relay) = first_home(app) else {
+        return;
+    };
     let mut c = app.client.lock().expect("client lock");
     let transport = HttpTransport::new(&relay);
     // Through onion hops when configured: no receipt comes back (onion
@@ -169,7 +241,9 @@ fn handle_paste(app: &mut App, key: KeyEvent) -> bool {
                     return true;
                 }
             };
-            let relay = app.config.relay.clone();
+            let Some(relay) = first_home(app) else {
+                return true;
+            };
             let mut c = app.client.lock().expect("client lock");
             let transport = HttpTransport::new(&relay);
             let outcome = c.first_contact(&code, "(first contact from the terminal)", &transport);
@@ -237,22 +311,70 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         "mycode" => {
             app.mode = Mode::Profile;
         }
-        "publish" => {
-            let relay = app.config.relay.clone();
-            let mut c = app.client.lock().expect("client lock");
-            let transport = HttpTransport::new(&relay);
-            let outcome = c.publish_locator(&transport);
-            match outcome {
-                Ok(sizes) => {
-                    drop(c);
-                    app.set_status(format!("locator published to {} home(s)", sizes.len()))
-                }
-                Err(e) => {
-                    drop(c);
-                    app.show_notice(format!("publish refused: {e}"));
-                }
+        "publish" => publish(app),
+        "homes" => {
+            let c = app.client.lock().expect("client lock");
+            let list: Vec<String> = c.homes().to_vec();
+            drop(c);
+            if list.is_empty() {
+                app.show_notice("this account has no homes yet: :home add ADDRESS");
+            } else {
+                let lines: Vec<String> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| format!("{}. {h}", i + 1))
+                    .collect();
+                app.show_notice(lines.join("\n"));
             }
         }
+        "home" => match (args.first().map(String::as_str), args.get(1)) {
+            (Some("add"), Some(address)) => {
+                let c = app.client.lock().expect("client lock");
+                let looked = crate::homes::lookup(&c, address);
+                let outcome = looked.map(|found| {
+                    let registered = crate::homes::registered_at(&c, &found);
+                    (found, registered)
+                });
+                drop(c);
+                match outcome {
+                    Ok((found, registered)) => {
+                        let fp = crate::homes::fingerprint(&found.key);
+                        let ask = if registered {
+                            "This account is already registered there.\n\n  t  trust it\n  n  cancel"
+                        } else {
+                            "This account is not registered there.\n\n  r  trust it and register (publishes your record there)\n  t  trust it only\n  n  cancel"
+                        };
+                        app.notice = Some(format!(
+                            "{}\nfingerprint {fp}\n\nCompare the fingerprint with the operator's before you trust it.\n{ask}",
+                            found.url
+                        ));
+                        app.pending_home = Some((found, registered));
+                        app.mode = Mode::ConfirmHome;
+                    }
+                    Err(e) => app.show_notice(e),
+                }
+            }
+            (Some("remove"), Some(address)) => {
+                let url = crate::homes::normalize(address).unwrap_or_default();
+                let mut c = app.client.lock().expect("client lock");
+                let present = c.homes().iter().any(|h| *h == url);
+                let outcome = c.remove_home(&url);
+                drop(c);
+                match outcome {
+                    Ok(()) if present => {
+                        app.set_status(format!("removed {url}"));
+                        if app.authority.is_some() {
+                            publish(app);
+                        }
+                    }
+                    Ok(()) => app.show_notice(format!("{url} is not one of this account's homes")),
+                    Err(e) => app.show_notice(format!("remove failed: {e}")),
+                }
+            }
+            _ => {
+                app.show_notice(":home add ADDRESS  or  :home remove ADDRESS  (:homes lists them)")
+            }
+        },
         "names" => {
             if args.len() != 2 {
                 app.show_notice(":names <peer hex prefix> <name>");
@@ -312,7 +434,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move - Enter opens - i composes - r refreshes - :add :mycode :names :backup :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}

@@ -5,15 +5,34 @@ library (`stillpost-client`): real first contact through the key
 transparency log, rekeys that heal, two homes, receipts that verify.
 
 ```sh
-# A new account (the recovery phrase prints once, before the TUI):
-stillpost-tui --new alice --relay https://home.example --relay2 https://home2.example
+# A new account: just its keys. The recovery phrase prints once.
+stillpost-tui --new alice
 
 # An existing store:
-stillpost-tui --relay https://home.example --store ~/.stillpost-tui
+stillpost-tui --store ~/.stillpost-tui
 
 # Recover from a phrase into a fresh store:
-stillpost-tui --recover "the phrase words ..." --relay https://home.example --store DIR
+stillpost-tui --recover "the phrase words ..." --store DIR
 ```
+
+## Homes
+
+An account starts with no homes, and none is assumed. Adding one works
+the way adding a relay did in SPT clients: `:home add relay.example.org`
+looks the home up (https unless the address is local) and shows its
+fingerprint; compare it with the operator's before trusting. The client
+also checks whether this account is already registered there (its own
+record is in that home's transparency log, naming the home), and offers:
+
+- `r`: trust it and register, publishing your record there;
+- `t`: trust it only;
+- `n`: cancel.
+
+A home already added, or one whose key changed since you trusted it,
+is refused. `:homes` lists them, `:home remove ADDRESS` drops one, and
+`:publish` re-publishes your record over all of them. Publishing needs
+the root key, which exists only in a session started with `--new` or
+`--recover`. The first two homes carry the drafts' two-home delivery.
 
 With `--hops https://hop1,https://hop2` every message goes through
 those onion hops (onion draft): each hop's signed record is checked at

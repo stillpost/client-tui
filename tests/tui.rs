@@ -50,7 +50,7 @@ fn key(code: KeyCode) -> KeyEvent {
 fn account(name: &str, url: &str, intro_token: [u8; 32]) -> (App, std::path::PathBuf) {
     let base = temp_dir(name);
     let (authority, _phrase) = stillpost_client::RootAuthority::generate().unwrap();
-    let config = Config::new(url, base.join("store"), name);
+    let config = Config::new(base.join("store"), name).with_home(url);
     let mut client = Client::join(config.clone(), &authority).unwrap();
     let transport = HttpTransport::new(url);
     let home_pk = transport.home_key().unwrap();
@@ -346,4 +346,65 @@ async fn a_reply_through_onion_hops_arrives() {
         }
         assert!(got, "Bob received the onion reply");
     });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn homes_are_added_like_spt_relays() {
+    let url = relay().await;
+    let base = temp_dir("homes");
+    let (authority, _phrase) = stillpost_client::RootAuthority::generate().unwrap();
+    // An account is its keys: no homes at all to start.
+    let config = Config::new(base.join("store"), "homes");
+    let client = Client::join(config.clone(), &authority).unwrap();
+    assert!(client.homes().is_empty());
+    let mut app = App::new(
+        Arc::new(Mutex::new(client)),
+        Some(authority),
+        config.clone(),
+    );
+
+    tokio::task::block_in_place(|| {
+        // Sending with no home says so instead of guessing one.
+        type_chars(&mut app, ":publish");
+        keys::handle(&mut app, key(KeyCode::Enter), &wake());
+        assert!(app.notice.as_deref().unwrap().contains("no homes"));
+        keys::handle(&mut app, key(KeyCode::Enter), &wake());
+
+        // :home add looks the home up and shows its fingerprint first.
+        let host = url.trim_start_matches("http://").to_string();
+        type_chars(&mut app, &format!(":home add {host}"));
+        keys::handle(&mut app, key(KeyCode::Enter), &wake());
+        assert_eq!(app.mode, stillpost_tui::app::Mode::ConfirmHome);
+        let prompt = app.notice.clone().unwrap();
+        assert!(prompt.contains("fingerprint"), "{prompt}");
+        assert!(prompt.contains("not registered"), "{prompt}");
+        // r: trust and register (publish this account's record there).
+        keys::handle(&mut app, key(KeyCode::Char('r')), &wake());
+        assert!(app.status.contains("published"), "{}", app.status);
+        let c = app.client.lock().unwrap();
+        assert_eq!(c.homes(), &[url.clone()]);
+        assert!(c.pinned_home_key.is_some());
+        assert!(
+            c.contact_code().is_ok(),
+            "the account now has a contact code"
+        );
+    });
+
+    // A second device of the same account (a fresh store, recovered from
+    // the same keys) sees that the account is already registered there.
+    let app_client = app.client.lock().unwrap();
+    let found = stillpost_tui::homes::lookup(&app_client, &url);
+    assert!(found.is_err(), "adding the same home twice is refused");
+    drop(app_client);
+    let other = temp_dir("homes-other");
+    let fresh = Client::join(
+        Config::new(other.join("store"), "other"),
+        app.authority.as_ref().unwrap(),
+    )
+    .unwrap();
+    let found = stillpost_tui::homes::lookup(&fresh, &url).unwrap();
+    assert!(
+        tokio::task::block_in_place(|| stillpost_tui::homes::registered_at(&fresh, &found)),
+        "the account's record at that home names it"
+    );
 }

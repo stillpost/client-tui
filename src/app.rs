@@ -31,6 +31,9 @@ pub enum Mode {
     Profile,
     /// A one-line notice is showing (dismissed by any key).
     Notice,
+    /// A looked-up home waits for the user: register, trust only, or
+    /// cancel (`app.pending_home`).
+    ConfirmHome,
 }
 
 impl Mode {
@@ -67,6 +70,9 @@ pub struct App {
     pub status: String,
     /// The single-line notice, shown until a key is pressed.
     pub notice: Option<String>,
+    /// A home looked up by `:home add`, and whether this account is
+    /// already registered there.
+    pub pending_home: Option<(crate::homes::Found, bool)>,
     /// Onion hops every message goes through, when set (`--hops`).
     pub hops: Vec<stillpost_client::OnionHop>,
     /// The last home refusal shown, so a repeating one is not re-shown.
@@ -95,6 +101,7 @@ impl App {
             logs: BTreeMap::new(),
             status: String::new(),
             notice: None,
+            pending_home: None,
             home_alert: None,
             hops: Vec::new(),
             input: String::new(),

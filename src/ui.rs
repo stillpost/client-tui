@@ -149,6 +149,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Paste => "paste".into(),
         Mode::Profile => "profile".into(),
         Mode::Notice => "notice".into(),
+        Mode::ConfirmHome => "home".into(),
     };
     let status = if app.status.is_empty() {
         Span::raw("")

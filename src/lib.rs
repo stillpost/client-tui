@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod codes;
+pub mod homes;
 pub mod keys;
 pub mod poll;
 pub mod ui;
