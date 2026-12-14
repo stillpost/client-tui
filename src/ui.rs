@@ -1,0 +1,273 @@
+//! The thin view: it renders [`App`] and touches nothing else. Every
+//! draw is a pure function of the app state, which is what makes the
+//! TestBackend tests possible: the same code that paints a terminal
+//! paints a test buffer.
+
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+
+use crate::app::{App, LogEntry, Mode, Pane};
+
+/// One full draw. Called whenever the app is dirty.
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(8),
+            Constraint::Length(1),
+            Constraint::Length(3),
+        ])
+        .split(f.area());
+
+    draw_main(f, app, chunks[0]);
+    draw_status(f, app, chunks[1]);
+    draw_input(f, app, chunks[2]);
+
+    if app.mode == Mode::Profile {
+        draw_profile(f, app, f.area());
+    }
+    if let Some(notice) = app.notice.clone() {
+        draw_notice(f, &notice, f.area());
+    }
+}
+
+fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
+        .split(area);
+
+    // The contact list, with the selection kept in the widget state so
+    // scrolling follows it.
+    let peers = app.peers();
+    let items: Vec<ListItem> = peers
+        .iter()
+        .map(|(id, name)| {
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{name} "), Style::default().fg(Color::Blue)),
+                Span::raw(id.get(..12).unwrap_or(id)),
+            ]))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(app.selected));
+    let list_border = match (app.pane, &app.mode) {
+        (Pane::Contacts, _) => Style::default().fg(Color::Cyan),
+        _ => Style::default(),
+    };
+    let title = if app.mode == Mode::List {
+        "contacts (j/k, Enter)"
+    } else {
+        "contacts"
+    };
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .border_style(list_border),
+        )
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
+    f.render_stateful_widget(list, cols[0], &mut state);
+
+    // The conversation.
+    let (peer, log) = match &app.open {
+        Some(peer) => (
+            peer.clone(),
+            app.logs.get(peer).cloned().unwrap_or_default(),
+        ),
+        None => (
+            String::new(),
+            app.peers()
+                .first()
+                .map(|(id, _)| app.logs.get(id).cloned().unwrap_or_default())
+                .unwrap_or_default(),
+        ),
+    };
+    let name = peers
+        .iter()
+        .find(|(id, _)| *id == peer)
+        .map(|(_, n)| n.clone())
+        .unwrap_or_default();
+    let title = if peer.is_empty() {
+        "conversation".to_string()
+    } else {
+        format!("conversation: {name} {peer}")
+    };
+    let border = match app.pane {
+        Pane::Log => Style::default().fg(Color::Cyan),
+        Pane::Contacts => Style::default(),
+    };
+    let lines: Vec<Line> = log
+        .iter()
+        .map(entry_line)
+        .chain(std::iter::once(if log.is_empty() {
+            Line::from(Span::styled(
+                "(nothing yet: r refreshes, i writes)",
+                Style::default().fg(Color::DarkGray),
+            ))
+        } else {
+            Line::from("")
+        }))
+        .collect();
+    let para = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .border_style(border),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(para, cols[1]);
+}
+
+fn entry_line(e: &LogEntry) -> Line<'_> {
+    let (who, color) = if e.from_peer {
+        ("<", Color::Green)
+    } else {
+        (">", Color::Yellow)
+    };
+    Line::from(vec![
+        Span::styled(format!("{who} "), Style::default().fg(color)),
+        Span::raw(e.text.clone()),
+    ])
+}
+
+fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+    let mode: &str = match app.mode {
+        Mode::List => "list".into(),
+        Mode::Conversation => "conversation".into(),
+        Mode::Compose => "compose".into(),
+        Mode::Command => "command".into(),
+        Mode::Paste => "paste".into(),
+        Mode::Profile => "profile".into(),
+        Mode::Notice => "notice".into(),
+    };
+    let status = if app.status.is_empty() {
+        Span::raw("")
+    } else {
+        Span::styled(
+            format!(" | {}", app.status),
+            Style::default().fg(Color::Gray),
+        )
+    };
+    let line = Line::from(vec![
+        Span::styled(
+            "stillpost",
+            Style::default()
+                .fg(Color::Blue)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(mode, Style::default().fg(Color::Cyan)),
+        Span::raw(" | j/k move - Enter open - i write - r refresh - : help"),
+        status,
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+fn draw_input(f: &mut Frame, app: &App, area: Rect) {
+    let (label, body) = match app.mode {
+        Mode::Compose => ("write", app.input.clone()),
+        Mode::Command => (":", app.input.clone()),
+        Mode::Paste => ("paste code", app.input.clone()),
+        _ => return,
+    };
+    let box_area = centered(area, 80, 100);
+    let para = Paragraph::new(format!("{label} {body}")).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Magenta)),
+    );
+    f.render_widget(Clear, box_area);
+    f.render_widget(para, box_area);
+}
+
+fn draw_profile(f: &mut Frame, app: &App, area: Rect) {
+    let Ok(code) = app.client.lock().expect("client lock").contact_code() else {
+        return;
+    };
+    // 18 pixels per radius: about 24 half-block lines, a size that fits
+    // the commonest terminals with the hex and the note below it.
+    let art = crate::codes::contact_code_art(&code, 18);
+    let hex = crate::codes::contact_code_hex(&code);
+    // Two 64-character lines, so nothing clips and copying is easy.
+    let hex_lines = format!("{}\n{}", &hex[..64], &hex[64..]);
+    let text = format!(
+        "{art}\n{hex_lines}\n\nEsc closes. A peer pastes the hex, or photographs\nthis art with the Android client when it lands.\n"
+    );
+    let art_lines = art.lines().count() as u16 + 6;
+    let box_area = centered_fixed(area, 60, art_lines.min(area.height));
+    let para = Paragraph::new(text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("this account's contact code")
+                .border_style(Style::default().fg(Color::Cyan)),
+        )
+        .alignment(Alignment::Left);
+    f.render_widget(Clear, box_area);
+    f.render_widget(para, box_area);
+}
+
+fn draw_notice(f: &mut Frame, notice: &str, area: Rect) {
+    let box_area = centered(area, 60, 60);
+    let para = Paragraph::new(notice)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("note")
+                .border_style(Style::default().fg(Color::Yellow)),
+        )
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
+    f.render_widget(Clear, box_area);
+    f.render_widget(para, box_area);
+}
+
+/// A popup with a fixed height (for content that must not clip), centred.
+fn centered_fixed(outer: Rect, percent_x: u16, height: u16) -> Rect {
+    let free = outer.height.saturating_sub(height);
+    let top = free / 2;
+    let box_area = Rect {
+        x: outer.x,
+        y: outer.y + top,
+        width: outer.width,
+        height,
+    };
+    let horizontal = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(box_area);
+    horizontal[1]
+}
+
+fn centered(outer: Rect, percent_x: u16, percent_y: u16) -> Rect {
+    let popup = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(outer);
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup[1])[1]
+}

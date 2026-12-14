@@ -1,0 +1,112 @@
+//! The poller: one function that pulls everything once, and a worker
+//! thread that calls it on a schedule. The drafts say a client SHOULD
+//! probe its homes on the profile's schedule (relay draft, "Probes"),
+//! and a probe is an ordinary deposit or fetch, so the home cannot
+//! tell a probe from traffic — which is exactly what a background poll
+//! is.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use stillpost_client::protocol::AccountId;
+use stillpost_client::{Client, HttpTransport};
+
+/// What one poll found.
+#[derive(Clone, Debug)]
+pub enum PollEvent {
+    /// A first message from a new peer: the session now exists.
+    Intro(AccountId, String),
+    /// A message from a peer we know.
+    Text(AccountId, String),
+    /// Everything went fine and there was nothing new.
+    Quiet,
+    /// A refusal worth showing; the poll continues next tick.
+    Failed(String),
+}
+
+/// Pulls everything once: the intro mailbox for new peers, then every
+/// session's mailbox. Returns what arrived, and sets `dirty` on the app
+/// side through the caller.
+pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>) -> Vec<PollEvent> {
+    let mut out = Vec::new();
+    let mut c = client.lock().expect("client lock");
+    let transport = HttpTransport::new(relay);
+    // The intro mailbox first: a new peer's first message, with the
+    // session announcement inside (relay draft, "Intro mailbox").
+    match c.receive_intro(&transport) {
+        Ok(pairs) => {
+            for (peer, text) in pairs {
+                out.push(PollEvent::Intro(peer, text));
+            }
+        }
+        Err(e) => out.push(PollEvent::Failed(format!("intro: {e}"))),
+    }
+    // Every session's mailbox, on both homes (relay draft, "Homes, two
+    // of them": a home failure costs latency, not messages).
+    // Sessions are keyed by the peer's hex id.
+    let peers: Vec<AccountId> = c
+        .sessions
+        .keys()
+        .map(|k| crate::codes::peer_id(k).expect("session keys are hex ids"))
+        .collect();
+    for peer in peers {
+        let dev = match c.device_capability() {
+            Ok(d) => d,
+            Err(e) => {
+                out.push(PollEvent::Failed(format!("capability: {e}")));
+                continue;
+            }
+        };
+        match c.receive_from(&peer, &transport, &dev) {
+            Ok(texts) => {
+                for text in texts {
+                    out.push(PollEvent::Text(peer, text));
+                }
+            }
+            Err(e) => out.push(PollEvent::Failed(format!("fetch: {e}"))),
+        }
+        if let Some(url2) = second {
+            let t2 = HttpTransport::new(url2);
+            if let Ok(dev2) = c.device_capability() {
+                if let Ok(texts) = c.receive_from(&peer, &t2, &dev2) {
+                    for text in texts {
+                        out.push(PollEvent::Text(peer, text));
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(PollEvent::Quiet);
+    }
+    out
+}
+
+/// The background worker: sleeps, polls, tells the UI. `wake` makes
+/// the next poll immediate (the manual-refresh key sets it).
+pub fn spawn(
+    client: Arc<Mutex<Client>>,
+    relay: String,
+    second: Option<String>,
+    seconds: u64,
+    wake: Arc<AtomicBool>,
+    tx: std::sync::mpsc::Sender<Vec<PollEvent>>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        loop {
+            let events = poll_once(&client, &relay, second.as_deref());
+            let _ = tx.send(events);
+            let tick = Duration::from_secs(seconds.max(1));
+            let step = Duration::from_millis(200);
+            let mut waited = Duration::ZERO;
+            while waited < tick {
+                if wake.swap(false, Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(step);
+                waited += step;
+            }
+        }
+    })
+}

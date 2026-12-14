@@ -1,0 +1,314 @@
+//! The layered keymap: every key first tries the active mode, then
+//! falls back to the global keys. Both worlds work at once (the user
+//! chose a combination): vim letters `j`/`k` and the arrows both move,
+//! `i` composes, `Enter` opens, `Esc` backs out, `:` commands, `Tab`
+//! switches panes, `r` refreshes now. Returns false when the TUI should
+//! exit, so the caller can restore the terminal and save the store.
+//!
+//! Commands (`:` from the list): `:add` paste a contact code, `:mycode`
+//! the profile view, `:publish` re-publish the locator, `:names <hex
+//! prefix> <name>` name a peer, `:backup <password> <path>`, `:help`,
+//! `:quit`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::{App, Mode, Pane};
+use crate::codes;
+use stillpost_client::{Contact, HttpTransport};
+
+/// Handles one key. Returns false when the TUI should exit.
+pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
+    // Ctrl-C always leaves, from any mode.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return false;
+    }
+    // A notice is dismissed by any key, back to where we were.
+    if app.mode == Mode::Notice {
+        app.mode = if app.open.is_some() {
+            Mode::Conversation
+        } else {
+            Mode::List
+        };
+        app.notice = None;
+        return true;
+    }
+    match app.mode {
+        Mode::Compose => handle_compose(app, key, wake),
+        Mode::Command => handle_command(app, key, wake),
+        Mode::Paste => handle_paste(app, key),
+        Mode::Profile => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                app.mode = Mode::List;
+                true
+            }
+            _ => true,
+        },
+        Mode::List | Mode::Conversation => handle_browse(app, key, wake),
+        Mode::Notice => true,
+    }
+}
+
+fn handle_browse(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
+    match key.code {
+        KeyCode::Char('q') => return false,
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.move_selection(1);
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.move_selection(-1);
+        }
+        KeyCode::Char('g') => app.selected = 0,
+        KeyCode::Char('G') => {
+            let n = app.peers().len();
+            if n > 0 {
+                app.selected = n - 1;
+            }
+        }
+        KeyCode::Tab => {
+            app.pane = match app.pane {
+                Pane::Contacts => Pane::Log,
+                Pane::Log => Pane::Contacts,
+            };
+        }
+        KeyCode::Enter => {
+            if app.pane == Pane::Contacts {
+                app.open_selected();
+            }
+        }
+        KeyCode::Char('i') | KeyCode::Char('a') => app.start_compose(),
+        KeyCode::Esc => app.back(),
+        KeyCode::Char('r') => {
+            wake.store(true, Ordering::Relaxed);
+            app.set_status("refresh requested");
+        }
+        KeyCode::Char(':') => {
+            app.input.clear();
+            app.mode = Mode::Command;
+        }
+        _ => {}
+    }
+    true
+}
+
+fn send_first_message(app: &mut App, text: &str) {
+    let peer_hex = match &app.open {
+        Some(p) => p.clone(),
+        None => {
+            app.show_notice("no peer selected");
+            return;
+        }
+    };
+    let peer = match codes::peer_id(&peer_hex) {
+        Some(p) => p,
+        None => {
+            app.show_notice("bad peer id in state");
+            return;
+        }
+    };
+    let relay = app.config.relay.clone();
+    let mut c = app.client.lock().expect("client lock");
+    let transport = HttpTransport::new(&relay);
+    let outcome = c
+        .peer_deposit_capability(&peer)
+        .and_then(|cap| c.send_text(&peer, text, &transport, &cap));
+    match outcome {
+        Ok(ack) => {
+            drop(c);
+            app.log(&peer_hex, false, text);
+            app.set_status(format!("sent, seq {}", ack.seq));
+        }
+        Err(e) => {
+            drop(c);
+            app.show_notice(format!("send refused: {e}"));
+        }
+    }
+}
+
+fn handle_compose(app: &mut App, key: KeyEvent, _wake: &Arc<AtomicBool>) -> bool {
+    match key.code {
+        KeyCode::Esc => app.back(),
+        KeyCode::Enter => {
+            let text = std::mem::take(&mut app.input);
+            if text.trim().is_empty() {
+                app.back();
+                return true;
+            }
+            send_first_message(app, &text);
+            app.back();
+        }
+        KeyCode::Backspace => app.input_backspace(),
+        KeyCode::Char(c) => app.input_char(c),
+        _ => {}
+    }
+    true
+}
+
+fn handle_paste(app: &mut App, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Esc => {
+            app.mode = Mode::List;
+            app.input.clear();
+        }
+        KeyCode::Enter => {
+            let paste = std::mem::take(&mut app.input);
+            let code = match codes::parse_contact_code(&paste) {
+                Some(c) => c,
+                None => {
+                    app.show_notice("not a contact code (128 hex characters)");
+                    return true;
+                }
+            };
+            let relay = app.config.relay.clone();
+            let mut c = app.client.lock().expect("client lock");
+            let transport = HttpTransport::new(&relay);
+            let outcome = c.first_contact(&code, "(first contact from the terminal)", &transport);
+            match outcome {
+                Ok((found, _ack)) => {
+                    let peer = found.record.account_id;
+                    let peer_hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+                    c.add_contact(Contact {
+                        account_id: peer_hex.clone(),
+                        name: "(new)".into(),
+                        verified: false,
+                    })
+                    .ok();
+                    drop(c);
+                    app.log(&peer_hex, true, "(first contact sent)");
+                    app.show_notice(format!("first contact sent to {peer_hex}"));
+                    app.selected = app
+                        .peers()
+                        .iter()
+                        .position(|(id, _)| *id == peer_hex)
+                        .unwrap_or(0);
+                }
+                Err(e) => {
+                    drop(c);
+                    app.show_notice(format!("first contact refused: {e}"));
+                }
+            }
+        }
+        KeyCode::Backspace => app.input_backspace(),
+        KeyCode::Char(ch) => app.input_char(ch),
+        _ => {}
+    }
+    true
+}
+
+fn handle_command(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
+    match key.code {
+        KeyCode::Esc => {
+            app.input.clear();
+            app.mode = Mode::List;
+        }
+        KeyCode::Enter => {
+            let line = std::mem::take(&mut app.input);
+            app.mode = Mode::List;
+            return run_command(app, &line, wake);
+        }
+        KeyCode::Backspace => app.input_backspace(),
+        KeyCode::Char(c) => app.input_char(c),
+        _ => {}
+    }
+    true
+}
+
+fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
+    let mut parts = line.trim().split_whitespace();
+    let cmd = parts.next().unwrap_or("");
+    let args: Vec<String> = parts.map(str::to_string).collect();
+    match cmd {
+        "q" | "quit" | "exit" => return false,
+        "add" => {
+            app.input.clear();
+            app.mode = Mode::Paste;
+            app.set_status("paste the contact code (128 hex characters), Enter to send");
+        }
+        "mycode" => {
+            app.mode = Mode::Profile;
+        }
+        "publish" => {
+            let relay = app.config.relay.clone();
+            let mut c = app.client.lock().expect("client lock");
+            let transport = HttpTransport::new(&relay);
+            let outcome = c.publish_locator(&transport);
+            match outcome {
+                Ok(sizes) => {
+                    drop(c);
+                    app.set_status(format!("locator published to {} home(s)", sizes.len()))
+                }
+                Err(e) => {
+                    drop(c);
+                    app.show_notice(format!("publish refused: {e}"));
+                }
+            }
+        }
+        "names" => {
+            if args.len() != 2 {
+                app.show_notice(":names <peer hex prefix> <name>");
+                return true;
+            }
+            let (prefix, name) = (args[0].clone(), args[1].clone());
+            let peers = app.peers();
+            let hits: Vec<String> = peers
+                .iter()
+                .filter(|(id, _)| id.starts_with(prefix.as_str()))
+                .map(|(id, _)| id.clone())
+                .collect();
+            if hits.len() != 1 {
+                app.show_notice(format!("{} peers match that prefix", hits.len()));
+                return true;
+            }
+            let mut c = app.client.lock().expect("client lock");
+            // Naming an unnamed session adds it to the contact list; a
+            // peer that is already a contact is renamed.
+            let renamed = if let Some(ct) = c.contacts.get_mut(&hits[0]) {
+                ct.name = name.clone();
+                true
+            } else {
+                c.add_contact(Contact {
+                    account_id: hits[0].clone(),
+                    name: name.clone(),
+                    verified: false,
+                })
+                .is_ok()
+            };
+            drop(c);
+            if renamed {
+                app.set_status(format!("named {name}"));
+            } else {
+                app.show_notice(":names failed (store error)");
+            }
+        }
+        "backup" => {
+            if args.len() != 2 {
+                app.show_notice(":backup <password> <path>");
+                return true;
+            }
+            let (password, path) = (args[0].clone(), args[1].clone());
+            let c = app.client.lock().expect("client lock");
+            let backup = c.backup(&password);
+            drop(c);
+            match backup {
+                Ok(container) => match container.encode() {
+                    Ok(bytes) => match std::fs::write(&path, bytes) {
+                        Ok(()) => app.show_notice(format!("backup written to {path}")),
+                        Err(e) => app.show_notice(format!("backup write failed: {e}")),
+                    },
+                    Err(e) => app.show_notice(format!("backup encode failed: {e}")),
+                },
+                Err(e) => app.show_notice(format!("backup failed: {e}")),
+            }
+        }
+        "help" => {
+            app.show_notice(
+                "j/k or arrows move - Enter opens - i composes - r refreshes - :add :mycode :names :backup :quit",
+            );
+        }
+        "" => {}
+        other => app.show_notice(format!("unknown command :{other} (try :help)")),
+    }
+    true
+}

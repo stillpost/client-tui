@@ -1,0 +1,227 @@
+//! The TUI's state, apart from the terminal: modes, panes, the message
+//! log, the compose and command buffers, and the actions a key can
+//! ask for. The view ([`crate::ui`]) renders this and nothing else;
+//! the keymap ([`crate::keys`]) translates events into calls here.
+
+use std::collections::BTreeMap;
+
+use stillpost_client::{Client, Config, RootAuthority};
+
+/// A message in the log, one direction of one conversation.
+#[derive(Clone, Debug)]
+pub struct LogEntry {
+    pub from_peer: bool,
+    pub text: String,
+}
+
+/// What the terminal is doing right now. The layers, innermost wins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Browsing the contact list (the start mode).
+    List,
+    /// A conversation is open.
+    Conversation,
+    /// Typing a message to the selected peer.
+    Compose,
+    /// Typing a `:` command.
+    Command,
+    /// Pasting a contact code (128 hex characters).
+    Paste,
+    /// The profile overlay: this account's code as Stillcode art.
+    Profile,
+    /// A one-line notice is showing (dismissed by any key).
+    Notice,
+}
+
+impl Mode {
+    /// Modes that take line input share one editing behaviour.
+    fn takes_input(&self) -> bool {
+        matches!(self, Mode::Compose | Mode::Command | Mode::Paste)
+    }
+}
+
+/// The pane the list keys move within.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Contacts,
+    Log,
+}
+
+pub struct App {
+    /// The account, shared with the poller thread.
+    pub client: std::sync::Arc<std::sync::Mutex<Client>>,
+    /// Kept for the session: locator publishing and roster actions need
+    /// the root key, which exists only while it is held.
+    pub authority: Option<RootAuthority>,
+    pub config: Config,
+
+    pub mode: Mode,
+    pub pane: Pane,
+    /// Selected contact (account id hex) in the list.
+    pub selected: usize,
+    /// The conversation open in the right pane, if any: peer hex.
+    pub open: Option<String>,
+    /// Every conversation's log, keyed by peer hex.
+    pub logs: BTreeMap<String, Vec<LogEntry>>,
+    /// The rolling status line: the last thing worth telling the user.
+    pub status: String,
+    /// The single-line notice, shown until a key is pressed.
+    pub notice: Option<String>,
+    /// Line input for Compose / Command / Paste.
+    pub input: String,
+    /// Set when a redraw is needed (every key sets it; the poller sets
+    /// it when mail arrives).
+    pub dirty: bool,
+}
+
+impl App {
+    pub fn new(
+        client: std::sync::Arc<std::sync::Mutex<Client>>,
+        authority: Option<RootAuthority>,
+        config: Config,
+    ) -> Self {
+        App {
+            client,
+            authority,
+            config,
+            mode: Mode::List,
+            pane: Pane::Contacts,
+            selected: 0,
+            open: None,
+            logs: BTreeMap::new(),
+            status: String::new(),
+            notice: None,
+            input: String::new(),
+            dirty: true,
+        }
+    }
+
+    /// The contacts of the store, ordered as stored: (id hex, name).
+    pub fn contacts(&self) -> Vec<(String, String)> {
+        let c = self.client.lock().expect("client lock");
+        c.contacts
+            .values()
+            .map(|ct| (ct.account_id.clone(), ct.name.clone()))
+            .collect()
+    }
+
+    /// Sessions the poller accepted a first message from but that are
+    /// not yet in the contact list: shown as unnamed peers.
+    pub fn sessions_without_contact(&self) -> Vec<String> {
+        let c = self.client.lock().expect("client lock");
+        c.sessions
+            .keys()
+            .filter(|p| !c.contacts.contains_key(*p))
+            .cloned()
+            .collect()
+    }
+
+    /// The whole peer list for the left pane: contacts first, then
+    /// unnamed sessions.
+    pub fn peers(&self) -> Vec<(String, String)> {
+        let mut out = self.contacts();
+        for p in self.sessions_without_contact() {
+            out.push((p.clone(), "(new)".into()));
+        }
+        out
+    }
+
+    pub fn set_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
+    }
+
+    pub fn show_notice(&mut self, notice: impl Into<String>) {
+        self.notice = Some(notice.into());
+        self.mode = Mode::Notice;
+    }
+
+    /// Moves within the active pane; returns whether it did anything.
+    pub fn move_selection(&mut self, delta: i32) -> bool {
+        match self.pane {
+            Pane::Contacts => {
+                let n = self.peers().len();
+                if n == 0 {
+                    return false;
+                }
+                let next = (self.selected as i64 + delta as i64).rem_euclid(n as i64) as usize;
+                if next != self.selected {
+                    self.selected = next;
+                    true
+                } else {
+                    false
+                }
+            }
+            Pane::Log => false,
+        }
+    }
+
+    /// Opens the conversation of the selected peer.
+    pub fn open_selected(&mut self) {
+        let peers = self.peers();
+        if let Some((id, _)) = peers.get(self.selected) {
+            self.open = Some(id.clone());
+            self.mode = Mode::Conversation;
+            self.pane = Pane::Log;
+            self.set_status(format!("conversation with {id}"));
+        }
+    }
+
+    /// Backs out one layer.
+    pub fn back(&mut self) {
+        self.mode = match self.mode {
+            Mode::Conversation => {
+                self.pane = Pane::Contacts;
+                Mode::List
+            }
+            Mode::Compose => Mode::Conversation,
+            _ => Mode::List,
+        };
+        if self.mode == Mode::List {
+            self.open = None;
+        }
+    }
+
+    /// Starts composing to the open peer (or the selected one).
+    pub fn start_compose(&mut self) {
+        if self.open.is_none() {
+            self.open_selected();
+        }
+        if self.open.is_some() {
+            self.input.clear();
+            self.mode = Mode::Compose;
+        } else {
+            self.show_notice("no peer to write to");
+        }
+    }
+
+    /// Line input: a character, backspace, or submit.
+    pub fn input_char(&mut self, c: char) {
+        if self.mode.takes_input() {
+            self.input.push(c);
+        }
+    }
+
+    pub fn input_backspace(&mut self) {
+        if self.mode.takes_input() {
+            self.input.pop();
+        }
+    }
+
+    /// Appends to a conversation's log.
+    pub fn log(&mut self, peer: &str, from_peer: bool, text: &str) {
+        self.logs
+            .entry(peer.to_string())
+            .or_default()
+            .push(LogEntry {
+                from_peer,
+                text: text.to_string(),
+            });
+        if self.mode == Mode::Notice {
+            self.mode = if self.open.is_some() {
+                Mode::Conversation
+            } else {
+                Mode::List
+            };
+        }
+    }
+}

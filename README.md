@@ -1,16 +1,55 @@
 # Stillpost TUI
 
-Terminal client for Stillpost: Rust (ratatui) linking the protocol core
-directly as a native crate: no FFI boundary, one language from the keys to
-the cells. For people who live in tmux: full letters, attachments (saved
-to disk), groups, and calls-free but everything asynchronous intact.
+Terminal client for Stillpost, speaking PAMP through the reference
+library (`stillpost-client`): real first contact through the key
+transparency log, rekeys that heal, two homes, receipts that verify.
 
-Clean-room against the specification and its conformance vectors in
-`stillpost/protocol`. **Status: scaffold**: implementation begins with
-the public client move (roadmap: after Tier 4).
+```sh
+# A new account (the recovery phrase prints once, before the TUI):
+stillpost-tui --new alice --relay https://home.example --relay2 https://home2.example
 
-Platform commitments: keys via the freedesktop Secret Service on Linux,
-the system keychain on macOS; no third-party network calls; runs happily
-over SSH, which is rather the point.
+# An existing store:
+stillpost-tui --relay https://home.example --store ~/.stillpost-tui
 
-Apache-2.0, like the protocol and the web client.
+# Recover from a phrase into a fresh store:
+stillpost-tui --recover "the phrase words ..." --relay https://home.example --store DIR
+```
+
+One account per process. Both homes are polled in the background
+(`--poll SECONDS`, default 10) and `r` refreshes immediately, so a
+restarted home costs latency, not messages.
+
+## Keys
+
+Both worlds at once: `j`/`k` or the arrows move, `Enter` opens, `i`
+writes, `Esc` backs out, `Tab` switches panes, `:` opens the command
+line. Commands: `:add` paste a contact code, `:mycode` show this
+account's code as Stillcode art, `:names <hex prefix> <name>` name a
+peer, `:publish` re-publish the locator, `:backup <password> <path>`,
+`:help`, `:quit`. `q` or Ctrl-C leaves.
+
+## No camera, so: paste
+
+A terminal cannot scan, so contact exchange is the pasted form: `:add`
+takes the 128 hex characters of a peer's contact code (whitespace and
+`0x` tolerated) or its `stillpost://pair?code=...` URL text. First
+contact then runs through the transparency log, exactly as the drafts
+specify.
+
+`:mycode` shows this account's code two ways: as Stillcode half-block
+art — a peer with a camera photographs the terminal — and as hex for
+copying. **Stillcode scanning is the Android client's path**: that is
+where a camera exists, and where the symbology's reader earns its
+keep; the TUI deliberately stops at paste and art.
+
+## What the bench covers
+
+Everything the library does for one-to-one, wired to keys: setup,
+recover, open; two homes; first contact by paste; reply; background
+poll and manual refresh; naming peers; locator publishing; backup.
+The headless test suite drives the same keymap and view code against
+a real relay (`cargo test`): two accounts exchange first contact and
+replies end to end, and `TestBackend` paints the exact buffer the
+terminal would show.
+
+Apache-2.0, like the protocol.

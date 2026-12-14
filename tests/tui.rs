@@ -1,0 +1,247 @@
+//! The keymap, the poller and the view, driven headless against a real
+//! relay: every assertion below runs the same code the terminal runs.
+//! `TestBackend` paints the buffer the screen would show.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Terminal, buffer::Buffer};
+use sha2::{Digest, Sha512};
+
+use stillpost_client::transport::Transport;
+use stillpost_client::{Client, Config, HttpTransport};
+
+use stillpost_tui::app::App;
+use stillpost_tui::keys;
+use stillpost_tui::poll::{self, PollEvent};
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("stillpost-tui-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+async fn relay() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let relay = stillpost_relay::Relay::new().with_merge_delay(0);
+    tokio::spawn(async move {
+        axum::serve(listener, relay.router()).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// An App wired to a fresh account on `url`, plus the account's
+/// authority (kept, as the TUI keeps it, for locator actions).
+/// An App wired to a fresh account on `url`. The locator setup runs
+/// while the caller still owns the authority; it moves into the App
+/// afterwards (the root key is not Clone-able by design).
+fn account(name: &str, url: &str, intro_token: [u8; 32]) -> (App, std::path::PathBuf) {
+    let base = temp_dir(name);
+    let (authority, _phrase) = stillpost_client::RootAuthority::generate().unwrap();
+    let config = Config::new(url, base.join("store"), name);
+    let mut client = Client::join(config.clone(), &authority).unwrap();
+    let transport = HttpTransport::new(url);
+    let home_pk = transport.home_key().unwrap();
+    let mut home_id = [0u8; 32];
+    home_id.copy_from_slice(&Sha512::digest(&home_pk)[..32]);
+    let home = stillpost_client::protocol::HomeEntry {
+        url: url.to_string(),
+        home_id,
+        bearer_profile: 1,
+        turn_url: String::new(),
+        intro_mailbox_token: intro_token,
+    };
+    client.locator(&authority, 1, home).unwrap();
+    client.register_intro_mailbox(&transport).unwrap();
+    client.publish_locator(&transport).unwrap();
+    let shared = Arc::new(Mutex::new(client));
+    let app = App::new(shared, Some(authority), config);
+    (app, base)
+}
+
+fn wake() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
+fn type_chars(app: &mut App, text: &str) {
+    for ch in text.chars() {
+        keys::handle(app, key(KeyCode::Char(ch)), &wake());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_terminals_exchange_first_contact_and_replies() {
+    let url = relay().await;
+    let (mut alice, _a_base) = account("alice", &url, [0x3c; 32]);
+    let (mut bob, _b_base) = account("bob", &url, [0x3d; 32]);
+    // Alice's account() already published her locator; her contact
+    // code is what Bob pastes (no camera in a terminal).
+    let alice_code = alice.client.lock().unwrap().contact_code().unwrap();
+    let code_hex: String = alice_code
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    // Bob: :add, paste the code, Enter — first contact through the log.
+    type_chars(&mut bob, ":add");
+    keys::handle(&mut bob, key(KeyCode::Enter), &wake());
+    assert_eq!(bob.mode, stillpost_tui::app::Mode::Paste);
+    type_chars(&mut bob, &code_hex);
+    keys::handle(&mut bob, key(KeyCode::Enter), &wake());
+    assert!(bob.notice.is_some(), "the first contact reported");
+    keys::handle(&mut bob, key(KeyCode::Enter), &wake()); // dismiss
+    assert_eq!(bob.peers().len(), 1, "Bob's list shows Alice");
+    assert_eq!(bob.selected, 0, "the new peer is selected");
+
+    // Alice's poller picks the first message up.
+    let events = poll::poll_once(&alice.client, &url, None);
+    assert!(
+        events.iter().any(|e| matches!(e, PollEvent::Intro(_, _))),
+        "Alice sees the first message"
+    );
+    for e in events {
+        if let PollEvent::Intro(peer, text) = e {
+            let h: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+            alice.log(&h, true, &text);
+        }
+    }
+    // Alice's list shows Bob as an unnamed session; she names him.
+    assert_eq!(alice.sessions_without_contact().len(), 1);
+    let bob_hex = alice.sessions_without_contact()[0].clone();
+    type_chars(&mut alice, &format!(":names {} Bob", &bob_hex[..8]));
+    keys::handle(&mut alice, key(KeyCode::Enter), &wake());
+    assert!(
+        alice.contacts().iter().any(|(_, n)| n == "Bob"),
+        "the :names command named the peer"
+    );
+
+    // Alice opens the conversation and writes back; the reply is a real
+    // deposit with an ack.
+    alice.pane = stillpost_tui::app::Pane::Contacts;
+    alice.selected = 0;
+    keys::handle(&mut alice, key(KeyCode::Enter), &wake()); // open
+    assert_eq!(alice.mode, stillpost_tui::app::Mode::Conversation);
+    keys::handle(&mut alice, key(KeyCode::Char('i')), &wake()); // compose
+    assert_eq!(alice.mode, stillpost_tui::app::Mode::Compose);
+    type_chars(&mut alice, "hello from the terminal");
+    keys::handle(&mut alice, key(KeyCode::Enter), &wake()); // send
+    assert_eq!(
+        alice.mode,
+        stillpost_tui::app::Mode::Conversation,
+        "compose returns to the conversation"
+    );
+    let log = alice.logs.get(&bob_hex).unwrap();
+    assert!(log.last().unwrap().text.contains("hello from the terminal"));
+
+    // Bob's poller receives the reply, and the keymap leaves it on the
+    // conversation when the notice is dismissed.
+    let events = poll::poll_once(&bob.client, &url, None);
+    let mut got_reply = false;
+    for e in events {
+        if let PollEvent::Text(peer, text) = e {
+            let h: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+            let aid = alice.client.lock().unwrap().account_id().unwrap();
+            let aid_hex: String = aid.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(h, aid_hex);
+            bob.log(&h, true, &text);
+            got_reply = text.contains("hello from the terminal");
+        }
+    }
+    assert!(got_reply, "Bob received Alice's reply");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_paints_the_panes_and_the_profile_art() {
+    let url = relay().await;
+    let (mut alice, _base) = account("view", &url, [0x3e; 32]);
+    // A peer id in the log so the conversation pane has content.
+    let peer_hex = "11".repeat(48);
+    alice.log(&peer_hex, true, "a line of mail");
+    alice.log(&peer_hex, false, "a line of ours");
+    alice.open = Some(peer_hex.clone());
+
+    let mut term = Terminal::new(TestBackend::new(100, 36)).unwrap();
+    term.draw(|f| stillpost_tui::ui::draw(f, &mut alice))
+        .unwrap();
+    let buf: Buffer = term.backend().buffer().clone();
+    let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+    for needle in [
+        "stillpost",
+        "contacts",
+        "conversation",
+        "a line of mail",
+        "a line of ours",
+    ] {
+        assert!(text.contains(needle), "the buffer shows {needle:?}");
+    }
+
+    // The profile overlay paints the Stillcode art and the hex.
+    alice.mode = stillpost_tui::app::Mode::Profile;
+    term.draw(|f| stillpost_tui::ui::draw(f, &mut alice))
+        .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("this account's contact code"));
+    assert!(text.contains('█') || text.contains('▀') || text.contains('▄'));
+    let code = alice.client.lock().unwrap().contact_code().unwrap();
+    let hex: String = code.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    // The buffer holds the hex in two 64-character lines (the buffer
+    // string interleaves row padding, so match the two halves).
+    let first = &hex[..32];
+    let second = &hex[64..96];
+    assert!(
+        text.contains(first) && text.contains(second),
+        "the hex lines are drawn"
+    );
+}
+
+#[test]
+fn the_paste_parser_refuses_junk_and_takes_the_url_form() {
+    assert!(stillpost_tui::codes::parse_contact_code("nope").is_none());
+    assert!(stillpost_tui::codes::parse_contact_code(&"0".repeat(127)).is_none());
+    let code = stillpost_client::protocol::ContactCode {
+        token: [1; 32],
+        salt: [2; 16],
+        intro_secret: [3; 16],
+    };
+    let hex: String = code.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        stillpost_tui::codes::parse_contact_code(&format!("stillpost://pair?code={hex}")),
+        Some(code)
+    );
+    assert_eq!(
+        stillpost_tui::codes::peer_id(&"ab".repeat(48)),
+        Some([0xab; 48])
+    );
+    assert_eq!(stillpost_tui::codes::peer_id("short"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quit_keys_leave_cleanly() {
+    let url = relay().await;
+    let (mut alice, _base) = account("quit", &url, [0xf1; 32]);
+    // q in the list leaves.
+    assert!(!keys::handle(&mut alice, key(KeyCode::Char('q')), &wake()));
+    // :quit too, from anywhere.
+    let (mut alice, _base) = account("quit2", &url, [0xf2; 32]);
+    type_chars(&mut alice, ":quit");
+    assert!(!keys::handle(&mut alice, key(KeyCode::Enter), &wake()));
+    // Ctrl-C always leaves.
+    let (mut alice, _base) = account("quit3", &url, [0xf3; 32]);
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(!keys::handle(&mut alice, ctrl_c, &wake()));
+}
