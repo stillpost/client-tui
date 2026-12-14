@@ -1276,9 +1276,9 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "httpdate"
-version = "1.0.3"
+version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "hybrid-array"
@@ -2707,9 +2707,9 @@ checksum = "b24c53780d6f1bbccadbd3aa40eb09d866d32654d258e95df32e24cd8f48fdb0"
 
 [[package]]
 name = "stillpost-client"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3e0837dee95f311ccba9ce9faaa4da15c93fd726bbb86ff38a96e35ef78071c"
+checksum = "979ed8158c3de5f21eebd85c889b7e00850d893b0fd16c8ef4582a537add4270"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "stillpost-tui"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",

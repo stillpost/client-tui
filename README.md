@@ -63,6 +63,9 @@ stillpost-tui --pair <code> --store DIR --new laptop
 ```
 
 It joins and waits; back on the first device, `:pair accept` adds it.
+`:pair accept 30` or `:pair accept all` also sends the new device the
+last 30 days, or all, of this device's history, over the two devices'
+own session (the default is none, as the drafts say).
 The new device opens its own sessions with every contact's devices, so
 each device sends on its own keys and every device of yours receives.
 What one of your devices sends shows on the others, and in rooms each

@@ -343,6 +343,23 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 }
             }
             Some("accept") => {
+                // History for the new device: none (the draft's default),
+                // the last 30 days, or all of it.
+                let since = match args.get(1).map(String::as_str) {
+                    None | Some("none") => None,
+                    Some("30") => Some(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0)
+                            .saturating_sub(30 * 86_400),
+                    ),
+                    Some("all") => Some(0),
+                    Some(_) => {
+                        app.show_notice(":pair accept [none|30|all]");
+                        return true;
+                    }
+                };
                 if app.authority.is_none() {
                     app.show_notice("restart with --recover to accept a device");
                     return true;
@@ -353,6 +370,9 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 let authority = app.authority.as_ref().expect("checked above");
                 let mut c = app.client.lock().expect("client lock");
                 let accepted = c.pair_accept(authority, &HttpTransport::new(&relay));
+                if let (Ok(id), Some(since)) = (&accepted, since) {
+                    let _ = c.owe_history(id, since);
+                }
                 drop(c);
                 match accepted {
                     Ok(id) => {
@@ -362,7 +382,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                     Err(e) => app.show_notice(format!("accept failed: {e}")),
                 }
             }
-            _ => app.show_notice(":pair  or  :pair accept"),
+            _ => app.show_notice(":pair  or  :pair accept [none|30|all]"),
         },
         "homes" => {
             let c = app.client.lock().expect("client lock");

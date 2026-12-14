@@ -110,6 +110,10 @@ pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>)
     for (peer, text) in c.synced_sent.drain(..) {
         out.push(PollEvent::Sent(peer, text));
     }
+    // History transferred from another of this account's devices.
+    for (peer, text) in c.synced_received.drain(..) {
+        out.push(PollEvent::Text(peer, text));
+    }
     if out.is_empty() {
         out.push(PollEvent::Quiet);
     }
