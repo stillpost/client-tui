@@ -36,6 +36,7 @@ struct Args {
     store: Option<String>,
     poll_seconds: u64,
     hops: Vec<String>,
+    pair: Option<String>,
 }
 
 fn parse_args() -> Option<Args> {
@@ -45,6 +46,7 @@ fn parse_args() -> Option<Args> {
         store: None,
         poll_seconds: 10,
         hops: Vec::new(),
+        pair: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -56,6 +58,7 @@ fn parse_args() -> Option<Args> {
             "--new" => args.new_name = take("--new"),
             "--recover" => args.recover_phrase = take("--recover"),
             "--store" => args.store = take("--store"),
+            "--pair" => args.pair = take("--pair"),
             "--hops" => {
                 args.hops = take("--hops")
                     .map(|s| s.split(',').map(|u| u.trim().to_string()).collect())
@@ -89,6 +92,8 @@ fn print_help() {
            --store DIR           where the account lives (default: ~/.stillpost-tui)\n\
            --poll SECONDS        background poll interval (default 10)\n\
            --hops URL[,URL]      send every message through these onion hops\n\
+           --pair CODE           join an account as a new device (:pair on the\n\
+                                 existing one shows the code)\n\
          \n\
          Keys: j/k or arrows move - Enter opens - i writes - r refreshes\n\
          now - Tab switches panes - Esc backs out - : commands (:help).\n\
@@ -111,7 +116,43 @@ fn main() {
     // that creates or recovers the account keeps its root authority
     // until it ends, so it can publish the account's record when homes
     // are added; an opened store holds no root key.
-    let (client, authority) = if let Some(phrase) = &args.recover_phrase {
+    let (client, authority) = if let Some(code) = &args.pair {
+        // A new device: join, then wait for the existing device to
+        // accept (:pair accept there).
+        let bytes: Option<Vec<u8>> = (0..code.trim().len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(code.trim().get(i..i + 2)?, 16).ok())
+            .collect();
+        let Some(bytes) = bytes else {
+            eprintln!("--pair takes the hex code the other device shows");
+            return;
+        };
+        if let Some(name) = &args.new_name {
+            config.device_name = name.clone();
+        }
+        let pending = match Client::pair_join(config.clone(), &bytes) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("pairing failed: {e}");
+                return;
+            }
+        };
+        eprintln!("Joined. Now run :pair accept on the other device; waiting...");
+        let mut pending = Some(pending);
+        let client = loop {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let p = pending.take().expect("pending");
+            match p.try_finish() {
+                Ok(Ok(client)) => break client,
+                Ok(Err(p)) => pending = Some(p),
+                Err(e) => {
+                    eprintln!("pairing failed: {e}");
+                    return;
+                }
+            }
+        };
+        (client, None)
+    } else if let Some(phrase) = &args.recover_phrase {
         match Client::recover(config.clone(), phrase) {
             Ok((client, authority)) => (client, Some(authority)),
             Err(e) => {

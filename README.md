@@ -52,6 +52,20 @@ account's code as Stillcode art, `:names <hex prefix> <name>` name a
 peer, `:publish` re-publish the locator, `:backup <password> <path>`,
 `:help`, `:quit`. `q` or Ctrl-C leaves.
 
+## Another device
+
+On the device you have, in a session started with `--recover` (pairing
+signs your device list with your root key), type `:pair`. It shows a
+secret pairing code. On the new device:
+
+```sh
+stillpost-tui --pair <code> --store DIR --new laptop
+```
+
+It joins and waits; back on the first device, `:pair accept` adds it.
+The new device opens its own sessions with every contact's devices, so
+each device sends on its own keys and every device of yours receives.
+
 ## No camera, so: paste
 
 A terminal cannot scan, so contact exchange is the pasted form: `:add`

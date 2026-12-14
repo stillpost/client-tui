@@ -74,12 +74,8 @@ pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>)
     }
     // Every session's mailbox, on both homes (relay draft, "Homes, two
     // of them": a home failure costs latency, not messages).
-    // Sessions are keyed by the peer's hex id.
-    let peers: Vec<AccountId> = c
-        .sessions
-        .keys()
-        .map(|k| crate::codes::peer_id(k).expect("session keys are hex ids"))
-        .collect();
+    // One entry per account; receive_from covers each of its devices.
+    let peers: Vec<AccountId> = c.peer_accounts();
     for peer in peers {
         let dev = match c.device_capability() {
             Ok(d) => d,

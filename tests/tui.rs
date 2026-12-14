@@ -408,3 +408,53 @@ async fn homes_are_added_like_spt_relays() {
         "the account's record at that home names it"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_device_pairs_through_the_keymap() {
+    let url = relay().await;
+    let (mut alice, _base) = account("pair-a", &url, [0xe1; 32]);
+    let other = temp_dir("pair-b");
+    tokio::task::block_in_place(|| {
+        type_chars(&mut alice, ":pair");
+        keys::handle(&mut alice, key(KeyCode::Enter), &wake());
+        let notice = alice.notice.clone().unwrap();
+        assert!(notice.contains("PAIRING CODE"), "{notice}");
+        // The code is the hex lines between the heading and the hint.
+        let hex: String = notice
+            .lines()
+            .filter(|l| {
+                l.len() >= 64 || (!l.is_empty() && l.chars().all(|c| c.is_ascii_hexdigit()))
+            })
+            .filter(|l| l.chars().all(|c| c.is_ascii_hexdigit()))
+            .collect();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        keys::handle(&mut alice, key(KeyCode::Enter), &wake()); // dismiss
+        let pending =
+            Client::pair_join(Config::new(other.join("store"), "laptop"), &bytes).unwrap();
+        // Not accepted yet: the join waits.
+        let pending = match pending.try_finish().unwrap() {
+            Ok(_) => panic!("finished before the accept"),
+            Err(p) => p,
+        };
+        type_chars(&mut alice, ":pair accept");
+        keys::handle(&mut alice, key(KeyCode::Enter), &wake());
+        assert!(
+            alice
+                .notice
+                .clone()
+                .unwrap()
+                .contains("added to this account")
+        );
+        let laptop = match pending.try_finish().unwrap() {
+            Ok(c) => c,
+            Err(_) => panic!("the accept did not reach the new device"),
+        };
+        assert_eq!(
+            laptop.account_id().unwrap(),
+            alice.client.lock().unwrap().account_id().unwrap()
+        );
+    });
+}

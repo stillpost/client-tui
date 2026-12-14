@@ -312,6 +312,58 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             app.mode = Mode::Profile;
         }
         "publish" => publish(app),
+        "pair" => match args.first().map(String::as_str) {
+            None => {
+                // The existing device: offer a pairing code. Accepting the
+                // new device later signs the roster, so the root key must be
+                // held by this session.
+                if app.authority.is_none() {
+                    app.show_notice(
+                        "pairing signs your device list with your root key: restart with --recover",
+                    );
+                    return true;
+                }
+                let mut c = app.client.lock().expect("client lock");
+                let offered = c.pair_offer();
+                drop(c);
+                match offered {
+                    Ok(payload) => {
+                        let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
+                        let lines: Vec<&str> = hex
+                            .as_bytes()
+                            .chunks(64)
+                            .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                            .collect();
+                        app.show_notice(format!(
+                            "PAIRING CODE (secret: show it only to your new device)\n\n{}\n\nOn the new device: stillpost-tui --pair <code> --store DIR\nThen here: :pair accept",
+                            lines.join("\n")
+                        ));
+                    }
+                    Err(e) => app.show_notice(format!("pairing refused: {e}")),
+                }
+            }
+            Some("accept") => {
+                if app.authority.is_none() {
+                    app.show_notice("restart with --recover to accept a device");
+                    return true;
+                }
+                let Some(relay) = first_home(app) else {
+                    return true;
+                };
+                let authority = app.authority.as_ref().expect("checked above");
+                let mut c = app.client.lock().expect("client lock");
+                let accepted = c.pair_accept(authority, &HttpTransport::new(&relay));
+                drop(c);
+                match accepted {
+                    Ok(id) => {
+                        let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+                        app.show_notice(format!("device {hex} added to this account"));
+                    }
+                    Err(e) => app.show_notice(format!("accept failed: {e}")),
+                }
+            }
+            _ => app.show_notice(":pair  or  :pair accept"),
+        },
         "homes" => {
             let c = app.client.lock().expect("client lock");
             let list: Vec<String> = c.homes().to_vec();
@@ -434,7 +486,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}
