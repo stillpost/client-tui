@@ -314,15 +314,9 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         "publish" => publish(app),
         "pair" => match args.first().map(String::as_str) {
             None => {
-                // The existing device: offer a pairing code. Accepting the
-                // new device later signs the roster, so the root key must be
-                // held by this session.
-                if app.authority.is_none() {
-                    app.show_notice(
-                        "pairing signs your device list with your root key: restart with --recover",
-                    );
-                    return true;
-                }
+                // The existing device: offer a pairing code. Accepting
+                // signs the new device list with the root key when this
+                // session holds it, and with this device otherwise.
                 let mut c = app.client.lock().expect("client lock");
                 let offered = c.pair_offer();
                 drop(c);
@@ -360,14 +354,10 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                         return true;
                     }
                 };
-                if app.authority.is_none() {
-                    app.show_notice("restart with --recover to accept a device");
-                    return true;
-                }
                 let Some(relay) = first_home(app) else {
                     return true;
                 };
-                let authority = app.authority.as_ref().expect("checked above");
+                let authority = app.authority.as_ref();
                 let mut c = app.client.lock().expect("client lock");
                 let accepted = c.pair_accept(authority, &HttpTransport::new(&relay));
                 if let (Ok(id), Some(since)) = (&accepted, since) {

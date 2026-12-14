@@ -54,8 +54,11 @@ peer, `:publish` re-publish the locator, `:backup <password> <path>`,
 
 ## Another device
 
-On the device you have, in a session started with `--recover` (pairing
-signs your device list with your root key), type `:pair`. It shows a
+On the device you have, type `:pair`. Accepting the new device signs
+your device list: with the root key in a session started with
+`--recover`, and otherwise with the device you are on, which the
+drafts allow for a current device (others verify it through the chain
+of device lists back to the last one the root signed). It shows a
 secret pairing code. On the new device:
 
 ```sh
