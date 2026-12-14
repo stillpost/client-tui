@@ -38,6 +38,7 @@ struct Args {
     relay: String,
     relay2: Option<String>,
     poll_seconds: u64,
+    hops: Vec<String>,
 }
 
 fn parse_args() -> Option<Args> {
@@ -48,6 +49,7 @@ fn parse_args() -> Option<Args> {
         relay: String::new(),
         relay2: None,
         poll_seconds: 10,
+        hops: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -61,6 +63,11 @@ fn parse_args() -> Option<Args> {
             "--store" => args.store = take("--store"),
             "--relay" => args.relay = take("--relay").unwrap_or_default(),
             "--relay2" => args.relay2 = take("--relay2"),
+            "--hops" => {
+                args.hops = take("--hops")
+                    .map(|s| s.split(',').map(|u| u.trim().to_string()).collect())
+                    .unwrap_or_default()
+            }
             "--poll" => {
                 args.poll_seconds = take("--poll").and_then(|s| s.parse().ok()).unwrap_or(10)
             }
@@ -93,6 +100,7 @@ fn print_help() {
            --relay URL           the account's home (required)\n\
            --relay2 URL          the second home, as the drafts require\n\
            --poll SECONDS        background poll interval (default 10)\n\
+           --hops URL[,URL]      send every message through these onion hops\n\
          \n\
          Keys: j/k or arrows move - Enter opens - i writes - r refreshes\n\
          now - Tab switches panes - Esc backs out - : commands (:help).\n\
@@ -193,6 +201,16 @@ fn main() {
 
     let shared = Arc::new(Mutex::new(client));
     let mut app = App::new(shared.clone(), authority, config.clone());
+    // Each hop's signed record is read and checked once, at start.
+    for url in &args.hops {
+        match Client::onion_hop(url) {
+            Ok(hop) => app.hops.push(hop),
+            Err(e) => {
+                eprintln!("onion hop {url}: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
     app.set_status(format!(
         "polling {} every {}s",
         config.relay, args.poll_seconds

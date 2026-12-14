@@ -111,14 +111,22 @@ fn send_first_message(app: &mut App, text: &str) {
     let relay = app.config.relay.clone();
     let mut c = app.client.lock().expect("client lock");
     let transport = HttpTransport::new(&relay);
-    let outcome = c
-        .peer_deposit_capability(&peer)
-        .and_then(|cap| c.send_text(&peer, text, &transport, &cap));
+    // Through onion hops when configured: no receipt comes back (onion
+    // draft, "Acknowledgements"), so the status says so.
+    let outcome = c.peer_deposit_capability(&peer).and_then(|cap| {
+        if app.hops.is_empty() {
+            c.send_text(&peer, text, &transport, &cap)
+                .map(|ack| format!("sent, seq {}", ack.seq))
+        } else {
+            c.send_onion(&peer, text, &app.hops, &cap)
+                .map(|()| format!("sent through {} hop(s), no receipt", app.hops.len()))
+        }
+    });
     match outcome {
-        Ok(ack) => {
+        Ok(status) => {
             drop(c);
             app.log(&peer_hex, false, text);
-            app.set_status(format!("sent, seq {}", ack.seq));
+            app.set_status(status);
         }
         Err(e) => {
             drop(c);

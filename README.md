@@ -15,6 +15,11 @@ stillpost-tui --relay https://home.example --store ~/.stillpost-tui
 stillpost-tui --recover "the phrase words ..." --relay https://home.example --store DIR
 ```
 
+With `--hops https://hop1,https://hop2` every message goes through
+those onion hops (onion draft): each hop's signed record is checked at
+start, and the home sees the last hop's address, not yours. Onion sends
+come back with no receipt, by design; the status line says so.
+
 One account per process. Both homes are polled in the background
 (`--poll SECONDS`, default 10) and `r` refreshes immediately, so a
 restarted home costs latency, not messages.

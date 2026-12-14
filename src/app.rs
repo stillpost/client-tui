@@ -67,6 +67,8 @@ pub struct App {
     pub status: String,
     /// The single-line notice, shown until a key is pressed.
     pub notice: Option<String>,
+    /// Onion hops every message goes through, when set (`--hops`).
+    pub hops: Vec<stillpost_client::OnionHop>,
     /// The last home refusal shown, so a repeating one is not re-shown.
     pub home_alert: Option<String>,
     /// Line input for Compose / Command / Paste.
@@ -94,6 +96,7 @@ impl App {
             status: String::new(),
             notice: None,
             home_alert: None,
+            hops: Vec::new(),
             input: String::new(),
             dirty: true,
         }

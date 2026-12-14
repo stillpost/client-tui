@@ -289,3 +289,61 @@ async fn an_honest_home_probes_clean() {
     let events = tokio::task::block_in_place(|| poll::probe_once(&alice.client, &url));
     assert!(events.is_empty(), "{events:?}");
 }
+
+async fn hop_relay(seed: u8) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let relay = stillpost_relay::Relay::new()
+        .with_home_key(&[seed; 153])
+        .unwrap()
+        .with_public_url(url.clone())
+        .with_insecure_outbound();
+    tokio::spawn(async move { axum::serve(listener, relay.router()).await.unwrap() });
+    url
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_through_onion_hops_arrives() {
+    let url = relay().await;
+    let hop = hop_relay(0x6e).await;
+    let (mut alice, _a) = account("onion-a", &url, [0xd1; 32]);
+    let (mut bob, _b) = account("onion-b", &url, [0xd2; 32]);
+    // First contact, Bob to Alice, by paste.
+    let code = alice.client.lock().unwrap().contact_code().unwrap();
+    let hex: String = code.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    tokio::task::block_in_place(|| {
+        type_chars(&mut bob, ":add");
+        keys::handle(&mut bob, key(KeyCode::Enter), &wake());
+        type_chars(&mut bob, &hex);
+        keys::handle(&mut bob, key(KeyCode::Enter), &wake());
+        keys::handle(&mut bob, key(KeyCode::Enter), &wake());
+        for e in poll::poll_once(&alice.client, &url, None) {
+            if let PollEvent::Intro(peer, text) = e {
+                let h: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+                alice.log(&h, true, &text);
+            }
+        }
+        // Alice replies through one hop.
+        alice.hops = vec![stillpost_client::Client::onion_hop(&hop).unwrap()];
+        alice.pane = stillpost_tui::app::Pane::Contacts;
+        alice.selected = 0;
+        keys::handle(&mut alice, key(KeyCode::Enter), &wake());
+        keys::handle(&mut alice, key(KeyCode::Char('i')), &wake());
+        type_chars(&mut alice, "via the onion");
+        keys::handle(&mut alice, key(KeyCode::Enter), &wake());
+        assert!(alice.status.contains("no receipt"), "{}", alice.status);
+        let mut got = false;
+        for _ in 0..60 {
+            for e in poll::poll_once(&bob.client, &url, None) {
+                if let PollEvent::Text(_, text) = e {
+                    got |= text.contains("via the onion");
+                }
+            }
+            if got {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(got, "Bob received the onion reply");
+    });
+}
