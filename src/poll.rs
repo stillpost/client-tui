@@ -219,11 +219,42 @@ pub fn probe_once(client: &Arc<Mutex<Client>>, relay: &str) -> Vec<PollEvent> {
 /// minutes, so probes stay a small share of the traffic they hide in.
 pub const POLLS_PER_PROBE: u64 = 30;
 
+/// A LoRa link as the TUI holds it (LoRa draft): the radio, the link
+/// configuration agreed out of band, the duty-cycle tracker and the
+/// fragment reassembler.
+pub struct LoraState {
+    pub radio: Box<dyn stillpost_client::lora::LoraRadio + Send>,
+    pub link: stillpost_client::lora::LoraLink,
+    pub duty: stillpost_client::lora::DutyCycle,
+    pub reassembler: stillpost_client::lora::LoraReassembler,
+}
+
+/// Takes what the radio heard: completed envelopes addressed to this
+/// device, as text events.
+pub fn lora_once(client: &Arc<Mutex<Client>>, lora: &Arc<Mutex<LoraState>>) -> Vec<PollEvent> {
+    let mut l = lora.lock().expect("lora lock");
+    let mut c = client.lock().expect("client lock");
+    let LoraState {
+        radio, reassembler, ..
+    } = &mut *l;
+    match c.lora_receive(reassembler, radio.as_mut()) {
+        Ok(got) => got
+            .into_iter()
+            .filter_map(|(peer, text)| {
+                let id = crate::codes::peer_id(&peer)?;
+                Some(PollEvent::Text(id, text))
+            })
+            .collect(),
+        Err(e) => vec![PollEvent::Failed(format!("lora: {e}"))],
+    }
+}
+
 pub fn spawn(
     client: Arc<Mutex<Client>>,
     seconds: u64,
     wake: Arc<AtomicBool>,
     tx: std::sync::mpsc::Sender<Vec<PollEvent>>,
+    lora: Option<Arc<Mutex<LoraState>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut round: u64 = 0;
@@ -246,6 +277,14 @@ pub fn spawn(
             while waited < tick {
                 if wake.swap(false, Ordering::Relaxed) {
                     break;
+                }
+                // The radio is drained often, so the modem's buffer
+                // never backs up.
+                if let Some(l) = &lora {
+                    let events = lora_once(&client, l);
+                    if !events.is_empty() {
+                        let _ = tx.send(events);
+                    }
                 }
                 std::thread::sleep(step);
                 waited += step;

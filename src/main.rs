@@ -1,7 +1,12 @@
 //! stillpost-tui: the Stillpost terminal client for PAMP.
 //!
 //! ```sh
-//! # A new account (the recovery phrase prints once, before the TUI):
+//! # With no account in the store, the TUI opens on its onboarding
+//! # screen: create an account, recover one, or add this device:
+//! stillpost-tui [--store DIR]
+//!
+//! # Or skip onboarding with a flag. A new account (the recovery phrase
+//! # prints once, before the TUI):
 //! stillpost-tui --new alice --relay https://home.example [--relay2 https://home2.example] [--store DIR]
 //!
 //! # An existing store:
@@ -37,6 +42,8 @@ struct Args {
     poll_seconds: u64,
     hops: Vec<String>,
     pair: Option<String>,
+    lora: Option<String>,
+    lora_duty: f64,
 }
 
 fn parse_args() -> Option<Args> {
@@ -47,6 +54,8 @@ fn parse_args() -> Option<Args> {
         poll_seconds: 10,
         hops: Vec::new(),
         pair: None,
+        lora: None,
+        lora_duty: 1.0,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -63,6 +72,12 @@ fn parse_args() -> Option<Args> {
                 args.hops = take("--hops")
                     .map(|s| s.split(',').map(|u| u.trim().to_string()).collect())
                     .unwrap_or_default()
+            }
+            "--lora" => args.lora = take("--lora"),
+            "--lora-duty" => {
+                args.lora_duty = take("--lora-duty")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1.0)
             }
             "--poll" => {
                 args.poll_seconds = take("--poll").and_then(|s| s.parse().ok()).unwrap_or(10)
@@ -96,6 +111,10 @@ fn print_help() {
            --hops URL[,URL]      send every message through these onion hops\n\
            --pair CODE           join an account as a new device (:pair on the\n\
                                  existing one shows the code)\n\
+           --lora PORT,FREQ_HZ,SF,BW_HZ[,FRAME]\n\
+                                 a LoRa link through an RNode on a serial port;\n\
+                                 :lora TEXT sends on it (sessions only)\n\
+           --lora-duty PERCENT   the region's duty-cycle limit (default 1)\n\
          \n\
          Keys: j/k or arrows move - Enter opens - i writes - r refreshes\n\
          now - Tab switches panes - Esc backs out - : commands (:help).\n\
@@ -114,6 +133,7 @@ fn main() {
     let store = args.store.clone().unwrap_or_else(|| dirs_like_default());
     let mut config = Config::new(store, "terminal");
 
+    let mut onboard_status: Option<String> = None;
     // Set up, recover, or open, in that order of precedence. A session
     // that creates or recovers the account keeps its root authority
     // until it ends, so it can publish the account's record when homes
@@ -225,9 +245,19 @@ fn main() {
     } else {
         match Client::open(config.clone()) {
             Ok(client) => (client, None),
-            Err(e) => {
-                eprintln!("no account in the store ({e}); pass --new NAME or --recover PHRASE");
-                return;
+            // No account yet: the onboarding screen (create, recover,
+            // or add this device to an account).
+            Err(_) => {
+                let mut terminal = init();
+                let done = stillpost_tui::onboard::run(&mut terminal, config.clone());
+                restore();
+                match done {
+                    Some(o) => {
+                        onboard_status = Some(o.status);
+                        (o.client, o.authority)
+                    }
+                    None => return,
+                }
             }
         }
     };
@@ -245,7 +275,9 @@ fn main() {
             }
         }
     }
-    app.set_status(if homes.is_empty() {
+    app.set_status(if let Some(s) = onboard_status {
+        s
+    } else if homes.is_empty() {
         "no homes yet: :home add ADDRESS".to_string()
     } else {
         format!(
@@ -257,7 +289,26 @@ fn main() {
 
     let wake = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<Vec<poll::PollEvent>>();
-    poll::spawn(shared.clone(), args.poll_seconds, wake.clone(), tx);
+    // A LoRa link through an RNode, configured as agreed out of band
+    // with the peer (LoRa draft, "Discovery").
+    if let Some(spec) = &args.lora {
+        match open_lora(spec, args.lora_duty) {
+            Ok(state) => {
+                app.lora = Some(Arc::new(Mutex::new(state)));
+            }
+            Err(e) => {
+                eprintln!("--lora: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
+    poll::spawn(
+        shared.clone(),
+        args.poll_seconds,
+        wake.clone(),
+        tx,
+        app.lora.clone(),
+    );
 
     let mut terminal = init();
     let code = run(&mut terminal, &mut app, &rx, &wake);
@@ -373,4 +424,34 @@ fn read_hidden(prompt: &str) -> Option<String> {
     let _ = terminal::disable_raw_mode();
     eprintln!();
     result
+}
+
+fn open_lora(spec: &str, duty_percent: f64) -> Result<poll::LoraState, String> {
+    let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+    let [port, freq, sf, bw, rest @ ..] = parts.as_slice() else {
+        return Err("expected PORT,FREQ_HZ,SF,BW_HZ[,FRAME]".into());
+    };
+    let num = |s: &str, what: &str| s.parse::<u64>().map_err(|_| format!("{what} is a number"));
+    let frame = match rest.first() {
+        Some(f) => num(f, "FRAME")? as usize,
+        None => stillpost_client::lora::MAX_FRAME,
+    };
+    let link = stillpost_client::lora::LoraLink::new(
+        frame,
+        num(freq, "FREQ_HZ")? as u32,
+        num(sf, "SF")? as u8,
+        num(bw, "BW_HZ")? as u32,
+        stillpost_client::rnode::RNODE_SYNC_WORD,
+    )
+    .map_err(|e| e.to_string())?;
+    let radio =
+        stillpost_client::rnode::RNodeRadio::open(port, &link, 14).map_err(|e| e.to_string())?;
+    Ok(poll::LoraState {
+        radio: Box::new(radio),
+        link,
+        duty: stillpost_client::lora::DutyCycle::new(duty_percent / 100.0),
+        reassembler: stillpost_client::lora::LoraReassembler::new(
+            stillpost_client::lora::RETRY_WINDOW_SECS,
+        ),
+    })
 }

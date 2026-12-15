@@ -4,8 +4,19 @@ Terminal client for Stillpost, speaking PAMP through the reference
 library (`stillpost-client`): real first contact through the key
 transparency log, rekeys that heal, two homes, receipts that verify.
 
+Run it with no account and it opens on a welcome screen with three
+choices. You can create an account: the recovery phrase is shown once,
+with what it means, and you confirm two of its words. You can recover
+an account from its phrase. Or you can add this device to an account
+you already have, with the pairing code `:pair` shows on the other
+device. The flags below skip that screen.
+
 ```sh
-# A new account: just its keys. The recovery phrase prints once.
+# First run: the welcome screen.
+stillpost-tui
+
+# A new account without the welcome screen. The recovery phrase prints
+# once.
 stillpost-tui --new alice
 
 # An existing store:
@@ -129,3 +140,21 @@ replies end to end, and `TestBackend` paints the exact buffer the
 terminal would show.
 
 Apache-2.0, like the protocol.
+
+## Without a home
+
+PAMP also travels without a home:
+
+- **Envelope files.** `:file write PATH TEXT` writes the open
+  conversation's next message as a `.pamp` file, with two dummy entries
+  that hide how many messages it carries. `:file read PATH` takes what
+  a file holds for you and leaves the file where it is.
+  `:file first PATH CODE TEXT` writes a first contact as a file.
+- **LoRa.** Start with `--lora PORT,FREQ_HZ,SF,BW_HZ[,FRAME]` and an
+  RNode modem on that serial port, configured the same way as your
+  contact's. `:lora TEXT` sends to the open conversation within the
+  duty cycle (`--lora-duty PERCENT`, 1 by default). LoRa carries no
+  first contact, so the session has to exist already, and it never
+  carries typing or read state.
+- **BLE** is in the client library. The terminal gets it once the
+  platform Bluetooth adapters land.

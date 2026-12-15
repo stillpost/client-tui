@@ -75,6 +75,8 @@ pub struct App {
     pub pending_home: Option<(crate::homes::Found, bool)>,
     /// Onion hops every message goes through, when set (`--hops`).
     pub hops: Vec<stillpost_client::OnionHop>,
+    /// The LoRa link, when one was opened with --lora.
+    pub lora: Option<std::sync::Arc<std::sync::Mutex<crate::poll::LoraState>>>,
     /// The last home refusal shown, so a repeating one is not re-shown.
     pub home_alert: Option<String>,
     /// Client notices already shown.
@@ -107,6 +109,7 @@ impl App {
             home_alert: None,
             seen_notices: Vec::new(),
             hops: Vec::new(),
+            lora: None,
             input: String::new(),
             dirty: true,
         }

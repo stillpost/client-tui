@@ -474,6 +474,126 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 app.show_notice(":names failed (store error)");
             }
         }
+        "lora" => {
+            // A message on the LoRa link (LoRa draft): sessions only, no
+            // typing or read state, within the duty cycle.
+            let Some(lora) = app.lora.clone() else {
+                app.show_notice("no LoRa link: start with --lora PORT,FREQ_HZ,SF,BW_HZ");
+                return true;
+            };
+            let Some(peer_hex) = app.open.clone() else {
+                app.show_notice("open a conversation first");
+                return true;
+            };
+            let Some(peer) = codes::peer_id(&peer_hex) else {
+                return true;
+            };
+            if args.is_empty() {
+                app.show_notice(":lora TEXT");
+                return true;
+            }
+            let text = args.join(" ");
+            let mut l = lora.lock().expect("lora lock");
+            let mut c = app.client.lock().expect("client lock");
+            let crate::poll::LoraState {
+                radio, link, duty, ..
+            } = &mut *l;
+            let r = c.send_lora_text(&peer, &text, link, duty, radio.as_mut());
+            let used = duty.used_seconds();
+            drop(c);
+            drop(l);
+            match r {
+                Ok(_) => {
+                    app.log(&peer_hex, false, &text);
+                    app.set_status(format!("sent on LoRa; {used:.1}s of airtime this hour"));
+                }
+                Err(e) => app.show_notice(format!("LoRa send failed: {e}")),
+            }
+        }
+        "file" => {
+            // Envelope files (envelope-file draft): a bearer with no home.
+            //   :file write PATH TEXT...   the open conversation, as a file
+            //   :file read PATH            take what a file holds for us
+            //   :file first PATH CODE TEXT...  a first contact, as a file
+            let sub = args.first().map(String::as_str);
+            let path = args.get(1).map(std::path::PathBuf::from);
+            match (sub, path) {
+                (Some("write"), Some(path)) if args.len() > 2 => {
+                    let Some(peer_hex) = app.open.clone() else {
+                        app.show_notice("open a conversation first");
+                        return true;
+                    };
+                    let Some(peer) = codes::peer_id(&peer_hex) else {
+                        return true;
+                    };
+                    let text = args[2..].join(" ");
+                    let mut c = app.client.lock().expect("client lock");
+                    // Two dummy entries hide how many messages the file
+                    // carries (envelope-file draft, "Shaping").
+                    let r = c.write_message_file(&[peer], &text, &path, 2);
+                    drop(c);
+                    match r {
+                        Ok(n) => {
+                            app.log(&peer_hex, false, &text);
+                            app.show_notice(format!(
+                                "wrote {n} entr(ies) to {}: hand the file over",
+                                path.display()
+                            ))
+                        }
+                        Err(e) => app.show_notice(format!("file write failed: {e}")),
+                    }
+                }
+                (Some("read"), Some(path)) => {
+                    let mut c = app.client.lock().expect("client lock");
+                    let r = c.read_message_file(&path);
+                    drop(c);
+                    match r {
+                        Ok(got) => {
+                            let n = got.len();
+                            for (peer_hex, text) in got {
+                                app.log(&peer_hex, true, &text);
+                            }
+                            // The file stays: deleting it is the user's
+                            // decision (envelope-file draft).
+                            app.show_notice(format!(
+                                "{n} message(s) from {}; the file is left where it is",
+                                path.display()
+                            ))
+                        }
+                        Err(e) => app.show_notice(format!("file read failed: {e}")),
+                    }
+                }
+                (Some("first"), Some(path)) if args.len() > 3 => {
+                    let Some(code) = codes::parse_contact_code(&args[2]) else {
+                        app.show_notice("that is not a contact code");
+                        return true;
+                    };
+                    let text = args[3..].join(" ");
+                    let Some(relay) = first_home(app) else {
+                        return true;
+                    };
+                    let mut c = app.client.lock().expect("client lock");
+                    // The record is looked up (and verified) through the
+                    // log now; the message itself needs no home.
+                    let r = c
+                        .lookup(&code, &HttpTransport::new(&relay))
+                        .and_then(|found| {
+                            c.write_first_contact_file(&found.record, &code, &text, &path)
+                        });
+                    drop(c);
+                    match r {
+                        Ok(n) => app.show_notice(format!(
+                            "wrote a first contact ({n} device(s)) to {}",
+                            path.display()
+                        )),
+                        Err(e) => app.show_notice(format!("file first failed: {e}")),
+                    }
+                }
+                _ => app.show_notice(
+                    ":file write PATH TEXT  |  :file read PATH  |  :file first PATH CODE TEXT",
+                ),
+            }
+        }
         "report" => {
             // Content draft, "Abuse reporting": the last message received
             // in the open conversation goes back, verbatim with its
@@ -499,6 +619,28 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             match outcome {
                 Ok(s) => app.show_notice(s),
                 Err(e) => app.show_notice(format!("report failed: {e}")),
+            }
+        }
+        "revoke" if args.first().map(String::as_str) == Some("lost") => {
+            // After a recovery that skipped its home step: revoke every
+            // other device of the account (architecture draft, "Backup
+            // and migration").
+            if app.authority.is_none() {
+                app.show_notice("only a session that recovered the account can do this");
+                return true;
+            }
+            let Some(relay) = first_home(app) else {
+                return true;
+            };
+            let authority = app.authority.as_ref().expect("checked above");
+            let mut c = app.client.lock().expect("client lock");
+            let r = c.recover_account(authority, &HttpTransport::new(&relay));
+            drop(c);
+            match r {
+                Ok(n) => app.show_notice(format!(
+                    "{n} earlier device(s) revoked; your contact code is new"
+                )),
+                Err(e) => app.show_notice(format!("revoke failed: {e}")),
             }
         }
         "revoke" => {
@@ -577,7 +719,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}
