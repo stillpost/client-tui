@@ -571,12 +571,9 @@ async fn an_account_can_be_made_in_session() {
         // is asked for once per account per process, not per switch.
         type_chars(&mut a, ":account main");
         keys::handle(&mut a, key(KeyCode::Enter), &wake());
-        assert!(a.authority.is_none(), "main never had a root key here");
+        assert!(a.authority.is_some(), "main's root key is back");
         type_chars(&mut a, ":account second");
         keys::handle(&mut a, key(KeyCode::Enter), &wake());
-        assert!(
-            a.authority.is_some(),
-            "the root key came back with the account"
-        );
+        assert!(a.authority.is_some(), "second's root key came back too");
     });
 }
