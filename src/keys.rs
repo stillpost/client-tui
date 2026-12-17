@@ -840,7 +840,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "update",
-        subs: &["apply", "check"],
+        subs: &["apply", "check", "local"],
         about: "update to a signed release, keeping the session",
     },
     Command {
@@ -1163,6 +1163,36 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             }
         }
         "update" => {
+            // :update local PATH restarts into a binary you built: the file
+            // is the user's own choice, so there is nothing to verify.
+            if args.first().map(String::as_str) == Some("local") {
+                let Some(path) = args.get(1).cloned() else {
+                    app.show_notice(":update local PATH (a built stillpost-tui)");
+                    return true;
+                };
+                let path = std::path::PathBuf::from(path);
+                if !path.is_file() {
+                    app.show_notice(format!("{}: no such file", path.display()));
+                    return true;
+                }
+                let session = session_of(app);
+                if let Err(e) = session.save(&app.config.storage) {
+                    app.show_notice(format!("could not save the session: {e}"));
+                    return true;
+                }
+                let handoff = handoff_of(app);
+                match crate::update::hand_off(&path, &handoff) {
+                    // The child owns the terminal now: no restore, no save.
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(crate::update::SessionFile::path(
+                            &app.config.storage,
+                        ));
+                        app.show_notice(format!("update failed: {e}"));
+                    }
+                }
+                return true;
+            }
             // :update checks; :update apply verifies and restarts into it.
             let release = match crate::update::fetch_latest() {
                 Ok(r) => r,
@@ -1230,33 +1260,12 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             }
             // The screen goes to the session file; the secrets go over
             // the pipe; nothing else is written.
-            let session = crate::update::SessionFile {
-                active_account: app.active_account.clone(),
-                open: app.open.clone(),
-                selected: app.selected,
-                pane: format!("{:?}", app.pane),
-                logs: app
-                    .logs
-                    .iter()
-                    .map(|(k, v)| {
-                        (
-                            k.clone(),
-                            v.iter().map(|e| (e.from_peer, e.text.clone())).collect(),
-                        )
-                    })
-                    .collect(),
-            };
+            let session = session_of(app);
             if let Err(e) = session.save(&app.config.storage) {
                 app.show_notice(format!("could not save the session: {e}"));
                 return true;
             }
-            let handoff = crate::update::Handoff {
-                root_seed: app.authority.as_ref().map(|a| a.to_seed()),
-                phrase_entropy: app
-                    .held_phrase
-                    .as_ref()
-                    .and_then(|p| stillpost_client::protocol::phrase::phrase_entropy(p).ok()),
-            };
+            let handoff = handoff_of(app);
             match crate::update::hand_off(&bin_path, &handoff) {
                 // The child owns the terminal now: no restore, no save.
                 Ok(()) => std::process::exit(0),
@@ -1955,5 +1964,36 @@ mod tests {
         assert_eq!(candidates("file re").2, vec!["read"]);
         // Nothing after an unknown command.
         assert!(candidates("nope ").2.is_empty());
+    }
+}
+
+/// The screen, for a restart: no secrets.
+fn session_of(app: &App) -> crate::update::SessionFile {
+    crate::update::SessionFile {
+        active_account: app.active_account.clone(),
+        open: app.open.clone(),
+        selected: app.selected,
+        pane: format!("{:?}", app.pane),
+        logs: app
+            .logs
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.iter().map(|e| (e.from_peer, e.text.clone())).collect(),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// The secrets, for the pipe: the root key and, if held, the phrase.
+fn handoff_of(app: &App) -> crate::update::Handoff {
+    crate::update::Handoff {
+        root_seed: app.authority.as_ref().map(|a| a.to_seed()),
+        phrase_entropy: app
+            .held_phrase
+            .as_ref()
+            .and_then(|p| stillpost_client::protocol::phrase::phrase_entropy(p).ok()),
     }
 }
