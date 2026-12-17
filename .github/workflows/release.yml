@@ -1,0 +1,38 @@
+# A release of stillpost-tui: on a v* tag, one binary per platform, each
+# with a cosign keyless bundle. :update verifies the bundle against THIS
+# workflow's identity (see src/update.rs) before running anything, so a
+# release built anywhere else is refused.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-13
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cp target/${{ matrix.target }}/release/stillpost-tui stillpost-tui-${{ matrix.target }}
+      - uses: sigstore/cosign-installer@v3
+      - run: cosign sign-blob --yes --bundle stillpost-tui-${{ matrix.target }}.bundle stillpost-tui-${{ matrix.target }}
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            stillpost-tui-${{ matrix.target }}
+            stillpost-tui-${{ matrix.target }}.bundle
