@@ -332,7 +332,7 @@ fn main() {
     });
 
     let wake = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<poll::PollEvent>>();
+    let (tx, rx) = std::sync::mpsc::channel::<(u64, Vec<poll::PollEvent>)>();
     // A LoRa link through an RNode, configured as agreed out of band
     // with the peer (LoRa draft, "Discovery").
     if let Some(spec) = &args.lora {
@@ -353,6 +353,7 @@ fn main() {
         tx,
         app.lora.clone(),
         app.settings.clone(),
+        app.generation.clone(),
     );
 
     let mut terminal = init();
@@ -374,13 +375,35 @@ fn dirs_like_default() -> String {
     format!("{home}/.stillpost-tui")
 }
 
+/// The terminal title: the account when the store has several, else
+/// the device's name.
+fn set_title(
+    terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    app: &App,
+) {
+    let many = crate::keys::account_names(app).len() > 1;
+    let what = if many {
+        format!("stillpost-tui: {}", app.active_account)
+    } else {
+        format!("stillpost-tui: {}", app.config.device_name)
+    };
+    let _ = ratatui::crossterm::execute!(
+        terminal.backend_mut(),
+        ratatui::crossterm::terminal::SetTitle(what)
+    );
+}
+
 fn run(
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
-    rx: &std::sync::mpsc::Receiver<Vec<poll::PollEvent>>,
+    rx: &std::sync::mpsc::Receiver<(u64, Vec<poll::PollEvent>)>,
     wake: &Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     loop {
+        if app.title_dirty {
+            set_title(terminal, app);
+            app.title_dirty = false;
+        }
         if app.dirty {
             terminal.draw(|f| ui::draw(f, app))?;
             app.dirty = false;
@@ -401,7 +424,12 @@ fn run(
                 app.dirty = true;
             }
         }
-        while let Ok(events) = rx.try_recv() {
+        while let Ok((tag, events)) = rx.try_recv() {
+            // A poll that began before the account changed says nothing
+            // about the one now on screen.
+            if tag != app.generation.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
             for e in events {
                 match e {
                     poll::PollEvent::Intro(peer, text) => {

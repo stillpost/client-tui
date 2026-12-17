@@ -39,6 +39,9 @@ pub enum Mode {
     /// The account menu (`:accounts`): Enter switches, `d` sets the
     /// launch default, `n` starts a new one.
     Accounts,
+    /// The recovery phrase this session holds, shown with its actions
+    /// (`c` copy, `s` save as text, Esc close).
+    Phrase,
     /// Typing the recovery phrase (`:recovery` with none held): the
     /// masked input, Enter recovers, Esc cancels.
     Recover,
@@ -133,6 +136,14 @@ pub struct App {
     /// and cleared when the account changes). An explicit request is the
     /// only thing that shows it, as the devices draft allows.
     pub held_phrase: Option<String>,
+    /// The 24 boxes of the recovery entry, and the active one.
+    pub recover_words: Vec<String>,
+    pub recover_box: usize,
+    /// Bumped when the account changes: poll results from before it are
+    /// dropped, so an old account's failure never shows against the new one.
+    pub generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Set when the terminal title must be rewritten.
+    pub title_dirty: bool,
     /// The selected row of the account menu.
     pub accounts_sel: usize,
     /// Frames left of the activity spinner: set when a poll is asked for,
@@ -185,6 +196,10 @@ impl App {
             suggestion_sel: 0,
             accounts_sel: 0,
             held_phrase: None,
+            recover_words: vec![String::new(); 24],
+            recover_box: 0,
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            title_dirty: true,
         }
     }
 

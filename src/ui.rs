@@ -24,7 +24,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     draw_main(f, app, chunks[0]);
     draw_status(f, app, chunks[1]);
-    if app.mode == Mode::Command {
+    if app.mode == Mode::Phrase {
+        draw_phrase(f, app, f.area());
+    } else if app.mode == Mode::Recover {
+        draw_recover(f, app, f.area());
+    } else if app.mode == Mode::Command {
         // Spotlight-style: the menu is an overlay in the middle, not a
         // line at the bottom, and the input area stays empty.
         draw_command_palette(f, app, f.area());
@@ -168,6 +172,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Settings => "settings".into(),
         Mode::Accounts => "accounts".into(),
         Mode::Recover => "recover".into(),
+        Mode::Phrase => "phrase".into(),
         Mode::Preview => "preview".into(),
     };
     let status = if app.status.is_empty() {
@@ -291,7 +296,8 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
         Mode::Paste => ("paste code", app.input.clone()),
         // Masked word by word: the word count and position show, the
         // words do not.
-        Mode::Recover => ("recovery phrase", crate::onboard::mask_phrase(&app.input)),
+        // (Recover is drawn full screen: see draw_recover.)
+        Mode::Recover => return,
         _ => return,
     };
     let text = format!("{label} {body}");
@@ -671,4 +677,127 @@ fn clip(s: &str, n: usize) -> String {
     let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// The recovery entry, full screen: 24 boxes, one word each, the active
+/// box outlined. TAB, the arrows or Enter move; words are masked.
+fn draw_recover(f: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Magenta))
+        .title(Span::styled(
+            " recover ",
+            Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    f.render_widget(Clear, area);
+    f.render_widget(block, area);
+    let [head, grid] = Layout::vertical([Constraint::Length(3), Constraint::Min(6)]).areas(inner);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                "Enter your 24-word recovery phrase.",
+                Style::default().add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "TAB, the arrows or Enter move between the boxes. Enter on the last one recovers. Esc cancels.",
+                Style::default().fg(Color::Gray),
+            )),
+        ]),
+        head,
+    );
+    const COLS: u16 = 4;
+    const ROWS: u16 = 6;
+    let cell_w = grid.width / COLS;
+    let cell_h = grid.height / ROWS;
+    for i in 0..24usize {
+        let (r, c) = (i as u16 / COLS, i as u16 % COLS);
+        let cell = Rect {
+            x: grid.x + c * cell_w,
+            y: grid.y + r * cell_h,
+            width: cell_w.saturating_sub(1),
+            height: cell_h.saturating_sub(1),
+        };
+        let active = i == app.recover_box;
+        let word = &app.recover_words[i];
+        let shown = "*".repeat(word.chars().count());
+        let border = if active {
+            Style::default().fg(Color::LightMagenta)
+        } else if word.is_empty() {
+            Style::default().fg(Color::DarkGray)
+        } else {
+            Style::default().fg(Color::Green)
+        };
+        let line = if active { format!("{shown}█") } else { shown };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                line,
+                Style::default().fg(Color::White),
+            )))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(border)
+                    .title(format!(" {} ", i + 1)),
+            ),
+            cell,
+        );
+    }
+}
+
+/// The recovery phrase this session holds, numbered, with its actions:
+/// shown only on an explicit request and stored nowhere.
+fn draw_phrase(f: &mut Frame, app: &App, area: Rect) {
+    let Some(phrase) = &app.held_phrase else {
+        return;
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "Your recovery phrase",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    for (row, chunk) in phrase
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .chunks(4)
+        .enumerate()
+    {
+        let cells: Vec<String> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, w)| format!("{:>2}. {:<14}", row * 4 + i + 1, w))
+            .collect();
+        lines.push(Line::from(format!(" {}", cells.join(" "))));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Write it on paper. Anyone with it can take the account over.",
+        Style::default().fg(Color::Yellow),
+    )));
+    lines.push(Line::from(Span::styled(
+        "c copies it  ·  s saves it as a text file  ·  Esc closes",
+        Style::default().fg(Color::Gray),
+    )));
+    let w = area.width.saturating_sub(8).min(80);
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let box_area = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 3,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, box_area);
+    f.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow))
+                .title(" recovery phrase "),
+        ),
+        box_area,
+    );
 }

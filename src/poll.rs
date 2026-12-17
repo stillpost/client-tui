@@ -283,9 +283,10 @@ pub fn spawn(
     client: Arc<Mutex<Client>>,
     seconds: u64,
     wake: Arc<AtomicBool>,
-    tx: std::sync::mpsc::Sender<Vec<PollEvent>>,
+    tx: std::sync::mpsc::Sender<(u64, Vec<PollEvent>)>,
     lora: Option<Arc<Mutex<LoraState>>>,
     settings: Arc<Mutex<crate::settings::Settings>>,
+    generation: Arc<std::sync::atomic::AtomicU64>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut round: u64 = 0;
@@ -294,6 +295,8 @@ pub fn spawn(
             // removes them while the poller runs. No home, no traffic.
             let homes: Vec<String> = client.lock().expect("client lock").homes().to_vec();
             if let Some(relay) = homes.first() {
+                // Tag the batch with the account it was polled for.
+                let tag = generation.load(Ordering::Relaxed);
                 let canary_checks = settings.lock().expect("settings lock").canary_checks;
                 let mut events = poll_once(
                     &client,
@@ -306,7 +309,7 @@ pub fn spawn(
                     events.extend(upkeep_once(&client, relay));
                 }
                 round += 1;
-                let _ = tx.send(events);
+                let _ = tx.send((tag, events));
             }
             let tick = Duration::from_secs(seconds.max(1));
             let step = Duration::from_millis(200);
@@ -320,7 +323,10 @@ pub fn spawn(
                 if let Some(l) = &lora {
                     let events = lora_once(&client, l);
                     if !events.is_empty() {
-                        let _ = tx.send(events);
+                        // Radio events are about this account's link
+                        // only; tagged like the poll batch.
+                        let tag = generation.load(Ordering::Relaxed);
+                        let _ = tx.send((tag, events));
                     }
                 }
                 std::thread::sleep(step);

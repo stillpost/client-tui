@@ -52,6 +52,26 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         Mode::Settings => handle_settings(app, key),
         Mode::Accounts => handle_accounts(app, key),
         Mode::Recover => handle_recover(app, key),
+        Mode::Phrase => {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::List,
+                KeyCode::Char('c') => {
+                    if let Some(phrase) = app.held_phrase.clone() {
+                        match copy_to_clipboard(&phrase) {
+                            Ok(()) => app.set_status("copied: clear the clipboard when done"),
+                            Err(e) => app.set_status(format!("could not copy: {e}")),
+                        }
+                    }
+                }
+                KeyCode::Char('s') => {
+                    app.mode = Mode::Command;
+                    app.input = "recovery save ".into();
+                    refresh_suggestions(app);
+                }
+                _ => {}
+            }
+            true
+        }
         Mode::Preview => {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
@@ -85,57 +105,127 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
 /// key, so the next root-signed action needs no restart.
 fn handle_recover(app: &mut App, key: KeyEvent) -> bool {
     use zeroize::Zeroize;
+    const N: usize = 24;
+    let cancel = |app: &mut App| {
+        for w in app.recover_words.iter_mut() {
+            w.zeroize();
+        }
+        app.recover_words = vec![String::new(); N];
+        app.recover_box = 0;
+        app.mode = Mode::List;
+    };
+    let advance = |app: &mut App| {
+        if app.recover_box + 1 < N {
+            app.recover_box += 1;
+        }
+    };
     match key.code {
         KeyCode::Esc => {
-            app.input.zeroize();
-            app.input.clear();
-            app.mode = Mode::List;
+            cancel(app);
             app.set_status("recovery cancelled");
         }
+        KeyCode::Left => app.recover_box = app.recover_box.saturating_sub(1),
+        KeyCode::Right => app.recover_box = (app.recover_box + 1).min(N - 1),
+        KeyCode::Up => app.recover_box = app.recover_box.saturating_sub(4),
+        KeyCode::Down => app.recover_box = (app.recover_box + 4).min(N - 1),
+        KeyCode::Tab | KeyCode::Char(' ') => advance(app),
         KeyCode::Backspace => {
-            app.input.pop();
-        }
-        KeyCode::Char(c) => app.input.push(c),
-        KeyCode::Enter => {
-            let mut phrase = std::mem::take(&mut app.input);
-            let typed = phrase.trim().to_string();
-            match stillpost_client::RootAuthority::from_phrase(&typed) {
-                Ok(authority) => {
-                    let id = stillpost_client::protocol::crypto::account_id(&authority.public());
-                    let current = app.client.lock().expect("client lock").account_id().ok();
-                    match id {
-                        Ok(id) if Some(id) == current => {
-                            // The root key is all that was missing: the
-                            // account, this device's keys, the homes and
-                            // the locator stay exactly as they are, and
-                            // nothing is written. With it in hand,
-                            // :publish can sign even the first record.
-                            app.authority = Some(authority);
-                            app.held_phrase = None;
-                            app.mode = Mode::List;
-                            app.set_status(
-                                "root key in hand for this session: :publish can sign with it",
-                            );
-                        }
-                        Ok(_) => {
-                            app.mode = Mode::List;
-                            app.show_notice(
-                                "that phrase is for another account: start it with --recover --store DIR",
-                            );
-                        }
-                        Err(e) => {
-                            app.mode = Mode::List;
-                            app.show_notice(format!("{e}"));
-                        }
-                    }
-                }
-                Err(e) => app.set_status(format!("that is not a recovery phrase: {e}")),
+            if app.recover_words[app.recover_box].is_empty() && app.recover_box > 0 {
+                app.recover_box -= 1;
+                app.recover_words[app.recover_box].clear();
+            } else {
+                app.recover_words[app.recover_box].pop();
             }
+        }
+        KeyCode::Char(c) if c.is_ascii_alphabetic() => {
+            app.recover_words[app.recover_box].push(c.to_ascii_lowercase());
+        }
+        KeyCode::Enter => {
+            let full = app.recover_words.iter().all(|w| !w.is_empty());
+            if !full && app.recover_box < N - 1 {
+                advance(app);
+                return true;
+            }
+            let mut phrase = app.recover_words.join(" ");
+            cancel(app);
+            recover_from_phrase(app, &phrase);
             phrase.zeroize();
         }
         _ => {}
     }
     true
+}
+
+/// Takes an entered phrase: if it is this account's, the root key is kept
+/// for the session (nothing is rebuilt or written); otherwise it is
+/// refused, since recovering another account would overwrite this store.
+fn recover_from_phrase(app: &mut App, phrase: &str) {
+    let typed = phrase.trim().to_string();
+    match stillpost_client::RootAuthority::from_phrase(&typed) {
+        Ok(authority) => {
+            let id = stillpost_client::protocol::crypto::account_id(&authority.public());
+            let current = app.client.lock().expect("client lock").account_id().ok();
+            match id {
+                Ok(id) if Some(id) == current => {
+                    app.authority = Some(authority);
+                    app.set_status("root key in hand for this session: :publish can sign with it");
+                }
+                Ok(_) => app.show_notice(
+                    "that phrase is for another account: start it with --recover --store DIR",
+                ),
+                Err(e) => app.show_notice(format!("{e}")),
+            }
+        }
+        Err(e) => app.set_status(format!("that is not a recovery phrase: {e}")),
+    }
+}
+
+/// Writes a recovery phrase to a text file only its owner can read
+/// (0600). The user asked for it: the client never does this by itself.
+fn save_phrase_text(path: &std::path::Path, phrase: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    writeln!(
+        f,
+        "# Stillpost recovery phrase. Keep it secret: anyone with it can take the account over."
+    )?;
+    writeln!(f, "{phrase}")?;
+    Ok(())
+}
+
+/// Puts text on the system clipboard through the platform tool.
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else {
+        &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    };
+    for (cmd, args) in tools {
+        if let Ok(mut child) = std::process::Command::new(cmd)
+            .args(*args)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            return Ok(());
+        }
+    }
+    Err("no clipboard tool (pbcopy, wl-copy, xclip or xsel)".into())
 }
 
 /// The account menu: j/k select, Enter switches this session to the
@@ -210,6 +300,11 @@ fn switch_account(app: &mut App, name: &str) {
             app.logs.clear();
             app.peers_cache.clear();
             app.mode = Mode::List;
+            // Polls from the account just left are dropped, and the title
+            // follows the account.
+            app.generation
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            app.title_dirty = true;
             app.set_status(format!("switched to {name} (this session only)"));
         }
         Err(e) => app.show_notice(format!("could not open {name}: {e}")),
@@ -862,6 +957,9 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                         app.logs.clear();
                         app.peers_cache.clear();
                         app.mode = Mode::List;
+                        app.generation
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        app.title_dirty = true;
                         app.held_phrase = Some(phrase.clone());
                         app.show_notice(format!(
                             "ACCOUNT {new_name} MADE\n\nRecovery phrase (shown once, stored nowhere):\n{phrase}\n\nThis phrase is your account: the only way back if you lose every device, and anyone who has it can take the account over. Write it on paper now. This client does not store, copy or send it, and will not show it again."
@@ -1306,18 +1404,31 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "recovery" => {
             // Show the phrase again when this session holds it (allowed
-            // on an explicit request); otherwise take it, masked, and
-            // recover this account in place.
-            match &app.held_phrase {
-                Some(phrase) => app.show_notice(format!(
-                    "RECOVERY PHRASE (shown on request; stored nowhere)\n\n{phrase}\n\nWrite it on paper. Anyone with it can take the account over."
-                )),
-                None => {
-                    app.input.clear();
+            // on an explicit request), copy it, or enter it in 24 boxes.
+            match (args.first().map(String::as_str), &app.held_phrase) {
+                (Some("copy"), Some(phrase)) => match copy_to_clipboard(phrase) {
+                    Ok(()) => app.show_notice(
+                        "copied to the clipboard. Paste it somewhere safe, then clear the clipboard.",
+                    ),
+                    Err(e) => app.show_notice(format!("could not copy: {e}")),
+                },
+                (Some("save"), Some(phrase)) => {
+                    let Some(path) = args.get(1) else {
+                        app.show_notice(":recovery save PATH");
+                        return true;
+                    };
+                    match save_phrase_text(std::path::Path::new(path), phrase) {
+                        Ok(()) => app.show_notice(format!(
+                            "saved to {path} (readable only by you). Move it somewhere safe, and delete it once written down."
+                        )),
+                        Err(e) => app.show_notice(format!("could not save: {e}")),
+                    }
+                }
+                (_, Some(_)) => app.mode = Mode::Phrase,
+                (_, None) => {
+                    app.recover_words = vec![String::new(); 24];
+                    app.recover_box = 0;
                     app.mode = Mode::Recover;
-                    app.set_status(
-                        "type your 24-word recovery phrase (masked), Enter to recover, Esc cancels",
-                    );
                 }
             }
         }
