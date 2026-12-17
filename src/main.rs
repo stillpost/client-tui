@@ -354,6 +354,7 @@ fn main() {
         app.lora.clone(),
         app.settings.clone(),
         app.generation.clone(),
+        app.ble.clone(),
     );
 
     let mut terminal = init();

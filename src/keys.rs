@@ -1359,6 +1359,63 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 app.show_notice(":names failed (store error)");
             }
         }
+        "ble" => {
+            // The BLE link: on/off, and a message to the open
+            // conversation over it (no first contact: the session must
+            // exist).
+            match args.first().map(String::as_str) {
+                Some("on") => {
+                    if app.ble.is_some() {
+                        app.set_status("BLE is already on");
+                        return true;
+                    }
+                    match stillpost_client::ble_os::BtleplugRadio::open() {
+                        Ok(radio) => {
+                            app.ble = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(radio))));
+                            app.set_status("BLE on: scanning for contacts' hints");
+                        }
+                        Err(e) => app.show_notice(format!("BLE could not start: {e}")),
+                    }
+                }
+                Some("off") => {
+                    app.ble = None;
+                    app.set_status("BLE off");
+                }
+                _ if !args.is_empty() => {
+                    let Some(ble) = app.ble.clone() else {
+                        app.show_notice("BLE is off: :ble on first");
+                        return true;
+                    };
+                    let Some(peer_hex) = app.open.clone() else {
+                        app.show_notice("open a conversation first");
+                        return true;
+                    };
+                    let Some(peer) = codes::peer_id(&peer_hex) else {
+                        return true;
+                    };
+                    let text = args.join(" ");
+                    let mut b = ble.lock().expect("ble lock");
+                    let Some(radio) = b.as_mut() else {
+                        app.show_notice("BLE is off: :ble on first");
+                        return true;
+                    };
+                    let mut c = app.client.lock().expect("client lock");
+                    let r = c.send_ble_text(&peer, &text, radio);
+                    drop(c);
+                    drop(b);
+                    match r {
+                        Ok(_) => {
+                            app.log(&peer_hex, false, &text);
+                            app.set_status("sent over BLE");
+                        }
+                        Err(e) => app.show_notice(format!("BLE send failed: {e}")),
+                    }
+                }
+                _ => {
+                    app.show_notice(":ble on  |  :ble off  |  :ble TEXT (to the open conversation)")
+                }
+            }
+        }
         "lora" => {
             // A message on the LoRa link (LoRa draft): sessions only, no
             // typing or read state, within the duty cycle.

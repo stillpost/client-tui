@@ -282,6 +282,44 @@ pub fn lora_once(client: &Arc<Mutex<Client>>, lora: &Arc<Mutex<LoraState>>) -> V
     }
 }
 
+/// Takes what came over BLE: refreshes the advertisement hints from the
+/// BLE secrets held, then reads the linked peer's link.
+pub fn ble_once(
+    client: &Arc<Mutex<Client>>,
+    ble: &Arc<Mutex<Option<stillpost_client::ble_os::BtleplugRadio>>>,
+) -> Vec<PollEvent> {
+    let mut b = ble.lock().expect("ble lock");
+    let Some(radio) = b.as_mut() else {
+        return Vec::new();
+    };
+    let mut c = client.lock().expect("client lock");
+    // The rotating hints of every contact whose secret is held.
+    let accounts: Vec<String> = c.peer_ble_secrets.keys().cloned().collect();
+    let mut hints = std::collections::BTreeMap::new();
+    for account in accounts {
+        if let Some(w) = c.ble_hint_windows(&account) {
+            hints.insert(account, w.to_vec());
+        }
+    }
+    radio.set_hints(hints);
+    let Some(account) = radio.linked_account_hex() else {
+        return Vec::new();
+    };
+    // The link is with one device; the routing is by mailbox token, so a
+    // placeholder device id serves for the bookkeeping.
+    let Some(id) = crate::codes::peer_id(&account) else {
+        return Vec::new();
+    };
+    let peer = stillpost_client::PeerDevice::new(id, [0u8; 16]);
+    match c.ble_receive(&peer, radio) {
+        Ok(got) => got
+            .into_iter()
+            .filter_map(|(p, text)| crate::codes::peer_id(&p).map(|id| PollEvent::Text(id, text)))
+            .collect(),
+        Err(e) => vec![PollEvent::Failed(format!("ble: {e}"))],
+    }
+}
+
 pub fn spawn(
     client: Arc<Mutex<Client>>,
     seconds: u64,
@@ -290,6 +328,7 @@ pub fn spawn(
     lora: Option<Arc<Mutex<LoraState>>>,
     settings: Arc<Mutex<crate::settings::Settings>>,
     generation: Arc<std::sync::atomic::AtomicU64>,
+    ble: Option<Arc<Mutex<Option<stillpost_client::ble_os::BtleplugRadio>>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut round: u64 = 0;
@@ -323,6 +362,13 @@ pub fn spawn(
                 }
                 // The radio is drained often, so the modem's buffer
                 // never backs up.
+                if let Some(b) = &ble {
+                    let events = ble_once(&client, b);
+                    if !events.is_empty() {
+                        let tag = generation.load(Ordering::Relaxed);
+                        let _ = tx.send((tag, events));
+                    }
+                }
                 if let Some(l) = &lora {
                     let events = lora_once(&client, l);
                     if !events.is_empty() {

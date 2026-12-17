@@ -1,6 +1,6 @@
 [package]
 name = "stillpost-tui"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ name = "stillpost-tui"
 path = "src/main.rs"
 
 [dependencies]
-stillpost-client = { version = "0.27.0", features = ["rnode", "keystore"] }
+stillpost-client = { version = "0.28.0", features = ["rnode", "keystore", "ble"] }
 stillcode = "0.3.0"
 ratatui = "0.29"
 getrandom = "0.3"

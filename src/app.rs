@@ -96,6 +96,9 @@ pub struct App {
     pub pending_home: Option<(crate::homes::Found, bool)>,
     /// Onion hops every message goes through, when set (`--hops`).
     pub hops: Vec<stillpost_client::OnionHop>,
+    /// The BLE radio, when one was opened with :ble on.
+    pub ble:
+        Option<std::sync::Arc<std::sync::Mutex<Option<stillpost_client::ble_os::BtleplugRadio>>>>,
     /// The LoRa link, when one was opened with --lora.
     pub lora: Option<std::sync::Arc<std::sync::Mutex<crate::poll::LoraState>>>,
     /// The last home refusal shown, so a repeating one is not re-shown.
@@ -209,6 +212,7 @@ impl App {
             preview_scroll: 0,
             picker: None,
             hops: Vec::new(),
+            ble: None,
             lora: None,
             input: String::new(),
             dirty: true,
