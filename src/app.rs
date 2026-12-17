@@ -125,6 +125,11 @@ pub struct App {
     /// become, and the one selected with the arrow keys.
     pub suggestions: Vec<String>,
     pub suggestion_sel: usize,
+    /// The recovery phrase of an account made in this session, kept in
+    /// memory only so the user can ask to see it again (never written,
+    /// and cleared when the account changes). An explicit request is the
+    /// only thing that shows it, as the devices draft allows.
+    pub held_phrase: Option<String>,
     /// The selected row of the account menu.
     pub accounts_sel: usize,
     /// Frames left of the activity spinner: set when a poll is asked for,
@@ -176,6 +181,7 @@ impl App {
             suggestions: Vec::new(),
             suggestion_sel: 0,
             accounts_sel: 0,
+            held_phrase: None,
         }
     }
 

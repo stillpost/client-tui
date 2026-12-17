@@ -73,6 +73,26 @@ enum Step {
     },
 }
 
+/// A phrase as it is shown while it is typed: a finished word is
+/// `***`, the word in progress one `*` per letter, so the word count
+/// and position are visible without any word.
+pub fn mask_phrase(phrase: &str) -> String {
+    let mut parts: Vec<&str> = phrase.split(' ').collect();
+    let last = parts.pop().unwrap_or("");
+    let mut out: Vec<String> = parts
+        .iter()
+        .map(|w| {
+            if w.is_empty() {
+                String::new()
+            } else {
+                "***".to_string()
+            }
+        })
+        .collect();
+    out.push("*".repeat(last.chars().count()));
+    out.join(" ")
+}
+
 /// Runs onboarding on `terminal`. `None` when the user quits.
 pub fn run(terminal: &mut Term, mut config: Config) -> Option<Onboarded> {
     let mut step = Step::Welcome;
@@ -421,7 +441,7 @@ fn draw(f: &mut ratatui::Frame, step: &Step, input: &str, error: Option<&str>) {
             lines.push(Line::from(
                 "Type your recovery phrase, words separated by spaces. It is not shown as you type.",
             ));
-            prompt = Some(("Phrase".into(), "•".repeat(input.chars().count())));
+            prompt = Some(("Phrase".into(), mask_phrase(input)));
         }
         Step::RecoverHome { .. } => {
             lines.push(Line::from(Span::styled("Recovered", bold)));

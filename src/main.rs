@@ -220,7 +220,7 @@ fn main() {
         // stored, by the client or on its behalf).
         let typed;
         let phrase = if given == "-" {
-            match read_hidden("  Recovery phrase (not shown as you type): ") {
+            match read_masked("  Recovery phrase (words are masked as you type): ") {
                 Some(p) => {
                     typed = p;
                     &typed
@@ -458,9 +458,10 @@ fn run(
     }
 }
 
-/// Reads a line from the terminal without echoing it. `None` on Ctrl-C
-/// or when the terminal cannot be put in raw mode.
-fn read_hidden(prompt: &str) -> Option<String> {
+/// Reads a line from the terminal showing `***` per finished word and
+/// one `*` per letter of the word in progress: the phrase's length and
+/// position stay visible while its words do not. `None` on Ctrl-C.
+fn read_masked(prompt: &str) -> Option<String> {
     use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use ratatui::crossterm::terminal;
     eprint!("{prompt}");
@@ -476,12 +477,18 @@ fn read_hidden(prompt: &str) -> Option<String> {
         match k.code {
             KeyCode::Enter => break Some(out),
             KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break None,
+            KeyCode::Char(' ') => {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            KeyCode::Char(c) => out.push(c),
             KeyCode::Backspace => {
                 out.pop();
             }
-            KeyCode::Char(c) => out.push(c),
-            _ => {}
+            _ => continue,
         }
+        eprint!("\r{prompt}{}  ", stillpost_tui::onboard::mask_phrase(&out));
     };
     let _ = terminal::disable_raw_mode();
     eprintln!();

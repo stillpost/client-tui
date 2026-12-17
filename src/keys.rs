@@ -140,6 +140,7 @@ fn switch_account(app: &mut App, name: &str) {
             app.config.storage = dir;
             app.active_account = name.to_string();
             app.authority = app.authorities.remove(name);
+            app.held_phrase = None;
             app.open = None;
             app.selected = 0;
             app.logs.clear();
@@ -672,6 +673,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                         app.logs.clear();
                         app.peers_cache.clear();
                         app.mode = Mode::List;
+                        app.held_phrase = Some(phrase.clone());
                         app.show_notice(format!(
                             "ACCOUNT {new_name} MADE\n\nRecovery phrase (shown once, stored nowhere):\n{phrase}\n\nThis phrase is your account: the only way back if you lose every device, and anyone who has it can take the account over. Write it on paper now. This client does not store, copy or send it, and will not show it again."
                         ));
@@ -1113,6 +1115,19 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 Err(e) => app.show_notice(format!("save failed: {e}")),
             }
         }
+        "recovery" => {
+            // Show the phrase again when this session holds it (allowed
+            // on an explicit request), and otherwise say how to recover:
+            // it is never stored, so nothing can show it later.
+            match &app.held_phrase {
+                Some(phrase) => app.show_notice(format!(
+                    "RECOVERY PHRASE (shown on request; stored nowhere)\n\n{phrase}\n\nWrite it on paper. Anyone with it can take the account over."
+                )),
+                None => app.show_notice(
+                    "This session does not hold your recovery phrase: it is never stored.\n\nTo recover: restart with --recover - (or start on an empty store and choose r). :account new makes a new account and shows its phrase.",
+                ),
+            }
+        }
         "report" => {
             // Content draft, "Abuse reporting": the last message received
             // in the open conversation goes back, verbatim with its
@@ -1238,7 +1253,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH  :attach PATH [gzip]  :save N PATH\n:accounts  :account NAME\n:add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH  :attach PATH [gzip]  :save N PATH\n:accounts  :account NAME  :recovery\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}
