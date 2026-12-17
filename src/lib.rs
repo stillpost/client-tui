@@ -12,3 +12,4 @@ pub mod preview;
 pub mod settings;
 pub mod show;
 pub mod ui;
+pub mod update;

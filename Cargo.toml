@@ -25,6 +25,14 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # the pure-Rust regex engine (no C dependency).
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 zeroize = "1"
+# :update: the GitHub release check, the session file and its JSON.
+ureq = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+# Handing the session's secrets to the updated binary over an inherited fd.
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
