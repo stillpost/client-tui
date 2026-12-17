@@ -39,6 +39,9 @@ pub enum Mode {
     /// The account menu (`:accounts`): Enter switches, `d` sets the
     /// launch default, `n` starts a new one.
     Accounts,
+    /// Typing the recovery phrase (`:recovery` with none held): the
+    /// masked input, Enter recovers, Esc cancels.
+    Recover,
     /// A file opened with `:view`, drawn over the screen.
     Preview,
 }

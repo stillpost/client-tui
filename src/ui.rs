@@ -167,6 +167,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::ConfirmHome => "home".into(),
         Mode::Settings => "settings".into(),
         Mode::Accounts => "accounts".into(),
+        Mode::Recover => "recover".into(),
         Mode::Preview => "preview".into(),
     };
     let status = if app.status.is_empty() {

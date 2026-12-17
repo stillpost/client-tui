@@ -51,6 +51,7 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         Mode::ConfirmHome => handle_confirm_home(app, key),
         Mode::Settings => handle_settings(app, key),
         Mode::Accounts => handle_accounts(app, key),
+        Mode::Recover => handle_recover(app, key),
         Mode::Preview => {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
@@ -72,6 +73,69 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
             true
         }
     }
+}
+
+/// The recovery input: the phrase, masked, typed or pasted; Enter
+/// recovers this account in place, Esc cancels.
+///
+/// It is checked against the current account first: a phrase of another
+/// account would overwrite this store, so it is refused before anything
+/// is written ("start it with --recover --store DIR"). On a match the
+/// client is rebuilt from the phrase and this session keeps the root
+/// key, so the next root-signed action needs no restart.
+fn handle_recover(app: &mut App, key: KeyEvent) -> bool {
+    use zeroize::Zeroize;
+    match key.code {
+        KeyCode::Esc => {
+            app.input.zeroize();
+            app.input.clear();
+            app.mode = Mode::List;
+            app.set_status("recovery cancelled");
+        }
+        KeyCode::Backspace => {
+            app.input.pop();
+        }
+        KeyCode::Char(c) => app.input.push(c),
+        KeyCode::Enter => {
+            let mut phrase = std::mem::take(&mut app.input);
+            let typed = phrase.trim().to_string();
+            match stillpost_client::RootAuthority::from_phrase(&typed) {
+                Ok(authority) => {
+                    let id = stillpost_client::protocol::crypto::account_id(&authority.public());
+                    let current = app.client.lock().expect("client lock").account_id().ok();
+                    match id {
+                        Ok(id) if Some(id) == current => {
+                            // The root key is all that was missing: the
+                            // account, this device's keys, the homes and
+                            // the locator stay exactly as they are, and
+                            // nothing is written. With it in hand,
+                            // :publish can sign even the first record.
+                            app.authority = Some(authority);
+                            app.held_phrase = None;
+                            app.mode = Mode::List;
+                            app.set_status(
+                                "root key in hand for this session: :publish can sign with it",
+                            );
+                        }
+                        Ok(_) => {
+                            app.mode = Mode::List;
+                            app.show_notice(
+                                "that phrase is for another account: start it with --recover --store DIR",
+                            );
+                        }
+                        Err(e) => {
+                            app.mode = Mode::List;
+                            app.show_notice(format!("{e}"));
+                        }
+                    }
+                }
+                Err(e) => app.set_status(format!("that is not a recovery phrase: {e}")),
+            }
+            phrase.zeroize();
+        }
+        _ => {}
+    }
+    true
 }
 
 /// The account menu: j/k select, Enter switches this session to the
@@ -458,32 +522,143 @@ fn handle_command(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool 
     true
 }
 
-/// The commands `:` completes, with the subcommands of each.
-const COMPLETIONS: &[(&str, &[&str])] = &[
-    ("q", &[]),
-    ("quit", &[]),
-    ("exit", &[]),
-    ("add", &[]),
-    ("mycode", &[]),
-    ("publish", &[]),
-    ("accounts", &[]),
-    ("account", &["new"]),
-    ("view", &[]),
-    ("attach", &[]),
-    ("save", &[]),
-    ("settings", &["canary", "pair_history", "default_account"]),
-    ("canary", &["on", "off"]),
-    ("pair", &["accept"]),
-    ("homes", &[]),
-    ("home", &["add", "remove"]),
-    ("names", &[]),
-    ("lora", &[]),
-    ("file", &["write", "read", "first"]),
-    ("report", &[]),
-    ("revoke", &["lost", "compromised"]),
-    ("devices", &[]),
-    ("backup", &[]),
-    ("help", &[]),
+/// One command of the `:` line: the name, its subcommands, and what it
+/// does. This table is the single source of truth: the dispatcher refuses
+/// a name it does not hold, completion and the menu are built from it,
+/// and `:help` is generated from it. Adding a command means adding a row
+/// (and its arm).
+pub struct Command {
+    pub name: &'static str,
+    pub subs: &'static [&'static str],
+    pub about: &'static str,
+}
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        name: "q",
+        subs: &[],
+        about: "quit",
+    },
+    Command {
+        name: "quit",
+        subs: &[],
+        about: "quit",
+    },
+    Command {
+        name: "exit",
+        subs: &[],
+        about: "quit",
+    },
+    Command {
+        name: "add",
+        subs: &[],
+        about: "paste a contact code",
+    },
+    Command {
+        name: "mycode",
+        subs: &[],
+        about: "this account's code as Stillcode art",
+    },
+    Command {
+        name: "publish",
+        subs: &[],
+        about: "publish this account's record to its homes",
+    },
+    Command {
+        name: "accounts",
+        subs: &[],
+        about: "the account menu (switch, default, new)",
+    },
+    Command {
+        name: "account",
+        subs: &["new"],
+        about: "switch this session, or make a new one",
+    },
+    Command {
+        name: "view",
+        subs: &[],
+        about: "preview a file (image, video, PDF, text...)",
+    },
+    Command {
+        name: "attach",
+        subs: &[],
+        about: "send a file to the open conversation",
+    },
+    Command {
+        name: "save",
+        subs: &[],
+        about: "save an attachment of the conversation",
+    },
+    Command {
+        name: "settings",
+        subs: &["canary", "pair_history", "default_account"],
+        about: "the settings menu",
+    },
+    Command {
+        name: "canary",
+        subs: &["on", "off"],
+        about: "check homes' canaries, or ignore them",
+    },
+    Command {
+        name: "pair",
+        subs: &["accept"],
+        about: "pair another device",
+    },
+    Command {
+        name: "homes",
+        subs: &[],
+        about: "list the homes",
+    },
+    Command {
+        name: "home",
+        subs: &["add", "remove"],
+        about: "add or remove a home",
+    },
+    Command {
+        name: "names",
+        subs: &[],
+        about: "name a peer: :names HEX-PREFIX NAME",
+    },
+    Command {
+        name: "lora",
+        subs: &[],
+        about: "send over the LoRa link (--lora)",
+    },
+    Command {
+        name: "file",
+        subs: &["write", "read", "first"],
+        about: "hand a message over as an envelope file",
+    },
+    Command {
+        name: "report",
+        subs: &[],
+        about: "report the last received message to its sender",
+    },
+    Command {
+        name: "revoke",
+        subs: &["lost", "compromised"],
+        about: "retire a device, or revoke it as compromised",
+    },
+    Command {
+        name: "devices",
+        subs: &[],
+        about: "list this account's devices",
+    },
+    Command {
+        name: "recovery",
+        subs: &[],
+        about: "your recovery phrase, or how to recover",
+    },
+    Command {
+        name: "backup",
+        subs: &[],
+        about: "write an encrypted backup: :backup PASSWORD PATH",
+    },
+    Command {
+        name: "help",
+        subs: &[],
+        about: "this list",
+    },
 ];
 
 /// The candidates for the last word of the command line: command
@@ -497,15 +672,19 @@ fn candidates(line: &str) -> (String, String, Vec<String>) {
     let mut words = head.split_whitespace();
     let first = words.next().unwrap_or("");
     let second_seen = words.next().is_some();
-    let out: Vec<String> = match COMPLETIONS.iter().find(|(c, _)| *c == first) {
-        None if first.is_empty() => COMPLETIONS
+    let out: Vec<String> = match COMMANDS.iter().find(|c| c.name == first) {
+        None if first.is_empty() => COMMANDS
             .iter()
-            .map(|(c, _)| c.to_string())
+            .map(|c| c.name.to_string())
             .filter(|c| c.starts_with(&word))
             .collect(),
         None => Vec::new(),
-        Some((_, subs)) if first == "account" && second_seen => Vec::new(),
-        Some((_, subs)) => subs
+        Some(c) if first == "account" && second_seen => {
+            let _ = c;
+            Vec::new()
+        }
+        Some(c) => c
+            .subs
             .iter()
             .map(|c| c.to_string())
             .filter(|c| c.starts_with(&word))
@@ -581,6 +760,16 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
     let mut parts = line.trim().split_whitespace();
     let cmd = parts.next().unwrap_or("");
     let args: Vec<String> = parts.map(str::to_string).collect();
+    if cmd.is_empty() {
+        return true;
+    }
+    // The table is the gate: a name it does not hold cannot be dispatched,
+    // so completion can never offer a command that does not exist, and a
+    // command cannot exist without a row.
+    if !COMMANDS.iter().any(|c| c.name == cmd) {
+        app.show_notice(format!("no command {cmd}: :help lists them, Tab completes"));
+        return true;
+    }
     match cmd {
         "q" | "quit" | "exit" => return false,
         "add" => {
@@ -1117,15 +1306,19 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "recovery" => {
             // Show the phrase again when this session holds it (allowed
-            // on an explicit request), and otherwise say how to recover:
-            // it is never stored, so nothing can show it later.
+            // on an explicit request); otherwise take it, masked, and
+            // recover this account in place.
             match &app.held_phrase {
                 Some(phrase) => app.show_notice(format!(
                     "RECOVERY PHRASE (shown on request; stored nowhere)\n\n{phrase}\n\nWrite it on paper. Anyone with it can take the account over."
                 )),
-                None => app.show_notice(
-                    "This session does not hold your recovery phrase: it is never stored.\n\nTo recover: restart with --recover - (or start on an empty store and choose r). :account new makes a new account and shows its phrase.",
-                ),
+                None => {
+                    app.input.clear();
+                    app.mode = Mode::Recover;
+                    app.set_status(
+                        "type your 24-word recovery phrase (masked), Enter to recover, Esc cancels",
+                    );
+                }
             }
         }
         "report" => {
@@ -1252,9 +1445,16 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             }
         }
         "help" => {
-            app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH  :attach PATH [gzip]  :save N PATH\n:accounts  :account NAME  :recovery\n:add  :mycode  :names  :backup  :quit",
-            );
+            let mut lines = vec!["commands (Tab completes, Up/Down selects)".to_string()];
+            for c in COMMANDS {
+                let subs = if c.subs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", c.subs.join("|"))
+                };
+                lines.push(format!("  :{}{subs}  {}", c.name, c.about));
+            }
+            app.show_notice(lines.join("\n"));
         }
         "" => {}
         other => app.show_notice(format!("unknown command :{other} (try :help)")),
@@ -1286,10 +1486,7 @@ mod tests {
 
     #[test]
     fn every_command_completes_by_prefix() {
-        for cmd in [
-            "accounts", "account", "view", "attach", "save", "settings", "pair", "home", "file",
-            "canary", "revoke", "lora",
-        ] {
+        for cmd in COMMANDS.iter().map(|c| c.name) {
             let prefix = &cmd[..3.min(cmd.len())];
             let (_, _, list) = candidates(prefix);
             assert!(
