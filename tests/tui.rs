@@ -2,7 +2,7 @@
 //! relay: every assertion below runs the same code the terminal runs.
 //! `TestBackend` paints the buffer the screen would show.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use ratatui::backend::TestBackend;
@@ -107,7 +107,7 @@ async fn two_terminals_exchange_first_contact_and_replies() {
     assert_eq!(bob.selected, 0, "the new peer is selected");
 
     // Alice's poller picks the first message up.
-    let events = poll::poll_once(&alice.client, &url, None);
+    let events = poll::poll_once(&alice.client, &url, None, true);
     assert!(
         events.iter().any(|e| matches!(e, PollEvent::Intro(_, _))),
         "Alice sees the first message"
@@ -148,7 +148,7 @@ async fn two_terminals_exchange_first_contact_and_replies() {
 
     // Bob's poller receives the reply, and the keymap leaves it on the
     // conversation when the notice is dismissed.
-    let events = poll::poll_once(&bob.client, &url, None);
+    let events = poll::poll_once(&bob.client, &url, None, true);
     let mut got_reply = false;
     for e in events {
         if let PollEvent::Text(peer, text) = e {
@@ -266,14 +266,15 @@ async fn a_silent_canary_is_shown_loudly() {
     let url = relay_with(with_canary).await;
     let (alice, _base) = account("canary", &url, [0xc1; 32]);
     assert!(alice.client.lock().unwrap().pinned_home_key.is_some());
-    let events = tokio::task::block_in_place(|| poll::poll_once(&alice.client, &url, None));
+    let events = tokio::task::block_in_place(|| poll::poll_once(&alice.client, &url, None, true));
     assert!(
         !events.iter().any(|e| matches!(e, PollEvent::Home(_))),
         "a current canary is quiet"
     );
     // The same home (same key) with its canary gone.
     let silent = relay_with(stillpost_relay::Relay::new().with_home_key(&SEED).unwrap()).await;
-    let events = tokio::task::block_in_place(|| poll::poll_once(&alice.client, &silent, None));
+    let events =
+        tokio::task::block_in_place(|| poll::poll_once(&alice.client, &silent, None, true));
     assert!(
         events
             .iter()
@@ -317,7 +318,7 @@ async fn a_reply_through_onion_hops_arrives() {
         type_chars(&mut bob, &hex);
         keys::handle(&mut bob, key(KeyCode::Enter), &wake());
         keys::handle(&mut bob, key(KeyCode::Enter), &wake());
-        for e in poll::poll_once(&alice.client, &url, None) {
+        for e in poll::poll_once(&alice.client, &url, None, true) {
             if let PollEvent::Intro(peer, text) = e {
                 let h: String = peer.iter().map(|b| format!("{b:02x}")).collect();
                 alice.log(&h, true, &text);
@@ -334,7 +335,7 @@ async fn a_reply_through_onion_hops_arrives() {
         assert!(alice.status.contains("no receipt"), "{}", alice.status);
         let mut got = false;
         for _ in 0..60 {
-            for e in poll::poll_once(&bob.client, &url, None) {
+            for e in poll::poll_once(&bob.client, &url, None, true) {
                 if let PollEvent::Text(_, text) = e {
                     got |= text.contains("via the onion");
                 }
@@ -458,7 +459,7 @@ async fn a_second_device_pairs_through_the_keymap() {
         );
         // The phone's poll accepts the laptop's own-device session; this
         // account's own devices never show as a peer.
-        poll::poll_once(&alice.client, &url, None);
+        poll::poll_once(&alice.client, &url, None, true);
         assert_eq!(
             alice.client.lock().unwrap().peer_accounts().len(),
             1,

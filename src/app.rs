@@ -34,6 +34,8 @@ pub enum Mode {
     /// A looked-up home waits for the user: register, trust only, or
     /// cancel (`app.pending_home`).
     ConfirmHome,
+    /// The settings overlay (`:settings`): j/k select, Enter cycles.
+    Settings,
 }
 
 impl Mode {
@@ -81,6 +83,13 @@ pub struct App {
     pub home_alert: Option<String>,
     /// Client notices already shown.
     pub seen_notices: Vec<String>,
+    /// The settings, shared with the poller (the canary check reads
+    /// one of them every tick).
+    pub settings: std::sync::Arc<std::sync::Mutex<crate::settings::Settings>>,
+    /// Where the settings are written back.
+    pub settings_path: std::path::PathBuf,
+    /// The selected row of the settings overlay.
+    pub settings_selected: usize,
     /// Line input for Compose / Command / Paste.
     pub input: String,
     /// Set when a redraw is needed (every key sets it; the poller sets
@@ -94,6 +103,7 @@ impl App {
         authority: Option<RootAuthority>,
         config: Config,
     ) -> Self {
+        let settings_path = crate::settings::Settings::path(&config.storage);
         App {
             client,
             authority,
@@ -108,6 +118,11 @@ impl App {
             pending_home: None,
             home_alert: None,
             seen_notices: Vec::new(),
+            settings: std::sync::Arc::new(std::sync::Mutex::new(crate::settings::Settings::load(
+                &settings_path,
+            ))),
+            settings_path,
+            settings_selected: 0,
             hops: Vec::new(),
             lora: None,
             input: String::new(),

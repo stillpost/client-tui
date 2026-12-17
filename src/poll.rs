@@ -38,7 +38,12 @@ pub enum PollEvent {
 /// Pulls everything once: the intro mailbox for new peers, then every
 /// session's mailbox. Returns what arrived, and sets `dirty` on the app
 /// side through the caller.
-pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>) -> Vec<PollEvent> {
+pub fn poll_once(
+    client: &Arc<Mutex<Client>>,
+    relay: &str,
+    second: Option<&str>,
+    canary_checks: bool,
+) -> Vec<PollEvent> {
     let mut out = Vec::new();
     let mut c = client.lock().expect("client lock");
     let transport = HttpTransport::new(relay);
@@ -55,6 +60,20 @@ pub fn poll_once(client: &Arc<Mutex<Client>>, relay: &str, second: Option<&str>)
     .filter(|(_, pinned)| *pinned)
     .collect();
     for (url, _) in homes {
+        if !canary_checks {
+            // Turned off in :settings. A disclosure is still shown, since
+            // it is not a freshness question.
+            let t = HttpTransport::new(url);
+            if let Ok(health) = c.check_home(&t) {
+                if !health.disclosed.is_empty() {
+                    out.push(PollEvent::Home(format!(
+                        "{url} disclosed a seizure of {} mailbox(es)",
+                        health.disclosed.len()
+                    )));
+                }
+            }
+            continue;
+        }
         let t = HttpTransport::new(url);
         match c.check_home(&t) {
             Ok(health) if !health.disclosed.is_empty() => out.push(PollEvent::Home(format!(
@@ -255,6 +274,7 @@ pub fn spawn(
     wake: Arc<AtomicBool>,
     tx: std::sync::mpsc::Sender<Vec<PollEvent>>,
     lora: Option<Arc<Mutex<LoraState>>>,
+    settings: Arc<Mutex<crate::settings::Settings>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut round: u64 = 0;
@@ -263,7 +283,13 @@ pub fn spawn(
             // removes them while the poller runs. No home, no traffic.
             let homes: Vec<String> = client.lock().expect("client lock").homes().to_vec();
             if let Some(relay) = homes.first() {
-                let mut events = poll_once(&client, relay, homes.get(1).map(String::as_str));
+                let canary_checks = settings.lock().expect("settings lock").canary_checks;
+                let mut events = poll_once(
+                    &client,
+                    relay,
+                    homes.get(1).map(String::as_str),
+                    canary_checks,
+                );
                 if round % POLLS_PER_PROBE == 0 {
                     events.extend(probe_once(&client, relay));
                     events.extend(upkeep_once(&client, relay));

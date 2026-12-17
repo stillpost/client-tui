@@ -49,7 +49,30 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         Mode::List | Mode::Conversation => handle_browse(app, key, wake),
         Mode::Notice => true,
         Mode::ConfirmHome => handle_confirm_home(app, key),
+        Mode::Settings => handle_settings(app, key),
     }
+}
+
+/// The settings overlay: `j`/`k` select, Enter cycles the value, Esc or
+/// `q` closes, and every change is written back.
+fn handle_settings(app: &mut App, key: KeyEvent) -> bool {
+    let rows = app.settings.lock().expect("settings lock").rows().len();
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::List,
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.settings_selected = (app.settings_selected + 1) % rows;
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.settings_selected = (app.settings_selected + rows - 1) % rows;
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            let mut settings = app.settings.lock().expect("settings lock");
+            settings.cycle(app.settings_selected);
+            let _ = settings.save(&app.settings_path);
+        }
+        _ => {}
+    }
+    true
 }
 
 /// The trust prompt for a looked-up home: `r` trusts and registers, `t`
@@ -312,6 +335,44 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             app.mode = Mode::Profile;
         }
         "publish" => publish(app),
+        "settings" | "options" | "opts" => {
+            if args.is_empty() {
+                app.settings_selected = 0;
+                app.mode = Mode::Settings;
+            } else {
+                let mut settings = app.settings.lock().expect("settings lock");
+                let r = settings.set(&args[0], &args[1..].join(" "));
+                if r.is_ok() {
+                    let _ = settings.save(&app.settings_path);
+                }
+                drop(settings);
+                match r {
+                    Ok(()) => app.show_notice(
+                        ":settings saved (canary, pair_history; :settings alone shows them all)",
+                    ),
+                    Err(e) => app.show_notice(format!(":settings {e}")),
+                }
+            }
+        }
+        "canary" => {
+            let value = args.first().map(String::as_str).unwrap_or("on");
+            let (r, off) = {
+                let mut settings = app.settings.lock().expect("settings lock");
+                let r = settings.set("canary", value);
+                if r.is_ok() {
+                    let _ = settings.save(&app.settings_path);
+                }
+                (r, !settings.canary_checks)
+            };
+            match r {
+                // Turning it off is a deliberate choice: say what it costs.
+                Ok(()) if off => app.show_notice(
+                    "canary checks OFF: a late or missing canary will not be flagged; a home that disclosed a seizure still is",
+                ),
+                Ok(()) => app.show_notice("canary checks ON"),
+                Err(e) => app.show_notice(format!(":canary {e}")),
+            }
+        }
         "pair" => match args.first().map(String::as_str) {
             None => {
                 // The existing device: offer a pairing code. Accepting
@@ -340,7 +401,19 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 // History for the new device: none (the draft's default),
                 // the last 30 days, or all of it.
                 let since = match args.get(1).map(String::as_str) {
-                    None | Some("none") => None,
+                    // No argument: the :settings default (none unless changed).
+                    None => match app.settings.lock().expect("settings lock").pair_history {
+                        crate::settings::PairHistory::None => None,
+                        crate::settings::PairHistory::Days30 => Some(
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0)
+                                .saturating_sub(30 * 86_400),
+                        ),
+                        crate::settings::PairHistory::All => Some(0),
+                    },
+                    Some("none") => None,
                     Some("30") => Some(
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -719,7 +792,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}

@@ -29,6 +29,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.mode == Mode::Profile {
         draw_profile(f, app, f.area());
     }
+    if app.mode == Mode::Settings {
+        draw_settings(f, app, f.area());
+    }
     if let Some(notice) = app.notice.clone() {
         draw_notice(f, &notice, f.area());
     }
@@ -150,6 +153,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Profile => "profile".into(),
         Mode::Notice => "notice".into(),
         Mode::ConfirmHome => "home".into(),
+        Mode::Settings => "settings".into(),
     };
     let status = if app.status.is_empty() {
         Span::raw("")
@@ -271,4 +275,41 @@ fn centered(outer: Rect, percent_x: u16, percent_y: u16) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(popup[1])[1]
+}
+
+/// The settings overlay: one row per setting, the selected one marked.
+fn draw_settings(f: &mut Frame, app: &mut App, area: Rect) {
+    let rows = app.settings.lock().expect("settings lock").rows();
+    let lines: Vec<Line> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (key, value))| {
+            let mark = if i == app.settings_selected {
+                "▸ "
+            } else {
+                "  "
+            };
+            Line::from(format!("{mark}{key:<14} {value}"))
+        })
+        .collect();
+    let mut all = vec![Line::from(
+        "Settings (j/k select, Enter changes, Esc closes)",
+    )];
+    all.push(Line::from(""));
+    all.extend(lines);
+    let w = area.width.min(80);
+    let h = (all.len() as u16 + 4).min(area.height);
+    let box_area = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, box_area);
+    f.render_widget(
+        Paragraph::new(all)
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(" settings ")),
+        box_area,
+    );
 }

@@ -308,6 +308,7 @@ fn main() {
         wake.clone(),
         tx,
         app.lora.clone(),
+        app.settings.clone(),
     );
 
     let mut terminal = init();
