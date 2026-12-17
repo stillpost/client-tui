@@ -686,7 +686,7 @@ fn handle_paste(app: &mut App, key: KeyEvent) -> bool {
             let transport = HttpTransport::new(&relay);
             let outcome = c.first_contact(&code, "(first contact from the terminal)", &transport);
             match outcome {
-                Ok((found, _ack)) => {
+                Ok((found, ack)) => {
                     let peer = found.record.account_id;
                     let peer_hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
                     c.add_contact(Contact {
@@ -696,8 +696,15 @@ fn handle_paste(app: &mut App, key: KeyEvent) -> bool {
                     })
                     .ok();
                     drop(c);
-                    app.log(&peer_hex, true, "(first contact sent)");
-                    app.show_notice(format!("first contact sent to {peer_hex}"));
+                    if ack.is_some() {
+                        app.log(&peer_hex, true, "(first contact sent)");
+                        app.show_notice(format!("first contact sent to {peer_hex}"));
+                    } else {
+                        app.log(&peer_hex, true, "(already connected)");
+                        app.show_notice(format!(
+                            "{peer_hex} is already connected: added to your contacts"
+                        ));
+                    }
                     app.selected = app
                         .peers()
                         .iter()

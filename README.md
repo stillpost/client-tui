@@ -71,8 +71,13 @@ message received in the open conversation to the account that sent it,
 `:devices` list this account's devices, `:revoke ID [compromised]`
 retire a device (or revoke it as compromised: a wipe request and a
 rekey of every contact), `:settings` (an overlay; `:canary on|off` is
-the shortcut for its canary check), `:view PATH` show an image file
-inline, `:backup <password> <path>`, `:help`, `:quit`. Tab completes a
+the shortcut for its canary check), `:view PATH` preview a file (images
+inline through the terminal's graphics protocol, a video frame via
+ffmpeg, a PDF page via pdftoppm, Markdown styled, code and LaTeX
+highlighted), `:profile` (with `name`/`about` metadata, kept locally:
+-00 has no profile type to publish), `:recovery` (the phrase in 24 boxes,
+or shown again with `c` to copy and `s` to save it encrypted),
+`:backup <password> <path>`, `:help`, `:quit`. Tab completes a
 command. `q` or Ctrl-C leaves.
 
 The device keys live in the platform credential store (Keychain on
