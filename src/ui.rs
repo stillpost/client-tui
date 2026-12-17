@@ -289,6 +289,9 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
     let (label, body) = match app.mode {
         Mode::Compose => ("write", app.input.clone()),
         Mode::Paste => ("paste code", app.input.clone()),
+        // Masked word by word: the word count and position show, the
+        // words do not.
+        Mode::Recover => ("recovery phrase", crate::onboard::mask_phrase(&app.input)),
         _ => return,
     };
     let text = format!("{label} {body}");
