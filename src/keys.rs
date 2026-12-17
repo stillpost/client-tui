@@ -63,6 +63,25 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         Mode::Settings => handle_settings(app, key),
         Mode::Accounts => handle_accounts(app, key),
         Mode::Recover => handle_recover(app, key),
+        Mode::Passphrase => handle_passphrase(app, key),
+        Mode::Pair => {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    app.pair_code = None;
+                    app.mode = Mode::List;
+                }
+                KeyCode::Char('c') => {
+                    if let Some(code) = app.pair_code.clone() {
+                        match copy_to_clipboard(&code) {
+                            Ok(()) => app.set_status("pairing code copied: paste it on the new device, then :pair accept here"),
+                            Err(e) => app.set_status(format!("could not copy: {e}")),
+                        }
+                    }
+                }
+                _ => {}
+            }
+            true
+        }
         Mode::Phrase => {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::List,
@@ -191,24 +210,81 @@ fn recover_from_phrase(app: &mut App, phrase: &str) {
     }
 }
 
-/// Writes a recovery phrase to a text file only its owner can read
-/// (0600). The user asked for it: the client never does this by itself.
-fn save_phrase_text(path: &std::path::Path, phrase: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+/// The passphrase for an encrypted phrase file: Enter seals the held
+/// phrase to `pending_path` (or opens it, when `pending_open`), Esc
+/// cancels. The container is the drafts' password construction
+/// (`pamp::crypto::backup_seal`: Argon2id, then AES-256-GCM).
+fn handle_passphrase(app: &mut App, key: KeyEvent) -> bool {
+    use zeroize::Zeroize;
+    match key.code {
+        KeyCode::Esc => {
+            app.input.zeroize();
+            app.input.clear();
+            app.pending_path = None;
+            app.mode = Mode::List;
+        }
+        KeyCode::Backspace => {
+            app.input.pop();
+        }
+        KeyCode::Char(c) => app.input.push(c),
+        KeyCode::Enter => {
+            let mut pass = std::mem::take(&mut app.input);
+            let Some(path) = app.pending_path.take() else {
+                app.mode = Mode::List;
+                return true;
+            };
+            let open = app.pending_open;
+            let held = app.held_phrase.clone().unwrap_or_default();
+            let r: Result<Option<String>, String> = (|| {
+                use stillpost_client::protocol::crypto;
+                if open {
+                    let raw = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    let container = stillpost_client::protocol::BackupContainer::from_value(
+                        &stillpost_client::protocol::cbor::decode(&raw)
+                            .map_err(|e| e.to_string())?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let plain =
+                        crypto::backup_open(&container, &pass).map_err(|e| e.to_string())?;
+                    Ok(Some(String::from_utf8_lossy(&plain).into_owned()))
+                } else {
+                    let container =
+                        crypto::backup_seal(held.as_bytes(), &pass).map_err(|e| e.to_string())?;
+                    let raw = stillpost_client::protocol::cbor::encode(&container.to_value())
+                        .map_err(|e| e.to_string())?;
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).create(true).truncate(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    use std::io::Write;
+                    opts.open(&path)
+                        .and_then(|mut f| f.write_all(&raw))
+                        .map_err(|e| e.to_string())?;
+                    Ok(None)
+                }
+            })();
+            pass.zeroize();
+            app.mode = Mode::List;
+            match r {
+                Ok(Some(phrase)) => {
+                    app.held_phrase = Some(phrase);
+                    app.mode = Mode::Phrase;
+                }
+                Ok(None) => app.show_notice(format!(
+                    "saved, encrypted, to {path}: :recovery open {path} reads it back"
+                )),
+                Err(e) => app.show_notice(format!(
+                    "could not {}{e}",
+                    if open { "open: " } else { "save: " }
+                )),
+            }
+        }
+        _ => {}
     }
-    let mut f = opts.open(path)?;
-    writeln!(
-        f,
-        "# Stillpost recovery phrase. Keep it secret: anyone with it can take the account over."
-    )?;
-    writeln!(f, "{phrase}")?;
-    Ok(())
+    true
 }
 
 /// Puts text on the system clipboard through the platform tool.
@@ -281,27 +357,48 @@ fn handle_accounts(app: &mut App, key: KeyEvent) -> bool {
 
 /// Switches this session to an account by name (nothing is written, so
 /// another terminal on the same store keeps its own).
-fn switch_account(app: &mut App, name: &str) {
+pub fn switch_account(app: &mut App, name: &str) {
     let dir = if name == "main" {
         app.accounts_root.clone()
     } else {
         app.accounts_root.join("accounts").join(name)
     };
-    if !dir.join("client.json").exists() {
-        app.show_notice(format!(
-            "no account {name} in {}",
-            app.accounts_root.display()
-        ));
-        return;
+    // The root key of the account being left stays in memory for this
+    // session, and a return to it finds it again (never written).
+    if let Some(held) = app.authority.take() {
+        app.authorities.insert(app.active_account.clone(), held);
     }
-    match stillpost_client::Client::open(stillpost_client::Config::new(&dir, "terminal")) {
-        Ok(fresh) => {
-            // The account left behind keeps its root key for this
-            // session, and a return to it finds it again.
-            if let Some(held) = app.authority.take() {
-                app.authorities.insert(app.active_account.clone(), held);
+    // A client left this session is reused (instant); otherwise it is
+    // opened from the store (which may touch the native key store).
+    let fresh = match app.account_clients.remove(name) {
+        Some(c) => c,
+        None => {
+            if !dir.join("client.json").exists() {
+                app.show_notice(format!(
+                    "no account {name} in {}",
+                    app.accounts_root.display()
+                ));
+                return;
             }
-            *app.client.lock().expect("client lock") = fresh;
+            match stillpost_client::Client::open(stillpost_client::Config::new(&dir, "terminal")) {
+                Ok(c) => c,
+                Err(e) => {
+                    app.show_notice(format!("could not open {name}: {e}"));
+                    return;
+                }
+            }
+        }
+    };
+    // The swap waits for the poller if it holds the client right now:
+    // the UI keeps running, and the switch lands on the next tick.
+    let mut fresh = Some(fresh);
+    let swapped: Option<stillpost_client::Client> = match app.client.try_lock() {
+        Ok(mut guard) => Some(std::mem::replace(&mut *guard, fresh.take().unwrap())),
+        Err(_) => None,
+    };
+    match swapped {
+        Some(old) => {
+            app.account_clients.insert(app.active_account.clone(), old);
             app.config.storage = dir;
             app.active_account = name.to_string();
             app.authority = app.authorities.remove(name);
@@ -316,9 +413,14 @@ fn switch_account(app: &mut App, name: &str) {
             app.generation
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             app.title_dirty = true;
+            app.pending_switch = None;
             app.set_status(format!("switched to {name} (this session only)"));
         }
-        Err(e) => app.show_notice(format!("could not open {name}: {e}")),
+        None => {
+            app.account_clients.insert(name.to_string(), fresh.unwrap());
+            app.pending_switch = Some(name.to_string());
+            app.set_status(format!("switching to {name} when the poll finishes..."));
+        }
     }
 }
 
@@ -1052,24 +1154,18 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "pair" => match args.first().map(String::as_str) {
             None => {
-                // The existing device: offer a pairing code. Accepting
-                // signs the new device list with the root key when this
-                // session holds it, and with this device otherwise.
+                // The existing device: offer a pairing code, shown with c
+                // to copy it. Accepting signs the new device list with the
+                // root key when this session holds it, and with this
+                // device otherwise.
                 let mut c = app.client.lock().expect("client lock");
                 let offered = c.pair_offer();
                 drop(c);
                 match offered {
                     Ok(payload) => {
                         let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
-                        let lines: Vec<&str> = hex
-                            .as_bytes()
-                            .chunks(64)
-                            .map(|c| std::str::from_utf8(c).unwrap_or(""))
-                            .collect();
-                        app.show_notice(format!(
-                            "PAIRING CODE (secret: show it only to your new device)\n\n{}\n\nOn the new device: stillpost-tui --pair <code> --store DIR\nThen here: :pair accept",
-                            lines.join("\n")
-                        ));
+                        app.pair_code = Some(hex);
+                        app.mode = Mode::Pair;
                     }
                     Err(e) => app.show_notice(format!("pairing refused: {e}")),
                 }
@@ -1428,17 +1524,25 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                     ),
                     Err(e) => app.show_notice(format!("could not copy: {e}")),
                 },
-                (Some("save"), Some(phrase)) => {
+                (Some("save"), Some(_)) => {
                     let Some(path) = args.get(1) else {
                         app.show_notice(":recovery save PATH");
                         return true;
                     };
-                    match save_phrase_text(std::path::Path::new(path), phrase) {
-                        Ok(()) => app.show_notice(format!(
-                            "saved to {path} (readable only by you). Move it somewhere safe, and delete it once written down."
-                        )),
-                        Err(e) => app.show_notice(format!("could not save: {e}")),
-                    }
+                    app.pending_path = Some(path.clone());
+                    app.pending_open = false;
+                    app.input.clear();
+                    app.mode = Mode::Passphrase;
+                }
+                (Some("open"), _) => {
+                    let Some(path) = args.get(1) else {
+                        app.show_notice(":recovery open PATH");
+                        return true;
+                    };
+                    app.pending_path = Some(path.clone());
+                    app.pending_open = true;
+                    app.input.clear();
+                    app.mode = Mode::Passphrase;
                 }
                 (_, Some(_)) => app.mode = Mode::Phrase,
                 (Some("enter"), None) | (None, None) if app.authority.is_none() => {

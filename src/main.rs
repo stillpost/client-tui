@@ -400,6 +400,11 @@ fn run(
     wake: &Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     loop {
+        if app.pending_switch.is_some() {
+            let name = app.pending_switch.clone().unwrap_or_default();
+            stillpost_tui::keys::switch_account(app, &name);
+            app.busy_frames = app.busy_frames.max(1);
+        }
         if app.title_dirty {
             set_title(terminal, app);
             app.title_dirty = false;

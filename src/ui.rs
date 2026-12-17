@@ -24,7 +24,34 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     draw_main(f, app, chunks[0]);
     draw_status(f, app, chunks[1]);
-    if app.mode == Mode::Phrase {
+    if app.mode == Mode::Passphrase {
+        // Masked: a passphrase is never shown.
+        let box_area = centered(f.area(), 60, 20);
+        f.render_widget(Clear, box_area);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("passphrase: ", Style::default().fg(Color::LightMagenta)),
+                Span::styled(
+                    "*".repeat(app.input.chars().count()),
+                    Style::default().fg(Color::White),
+                ),
+                Span::styled("█", Style::default().fg(Color::LightMagenta)),
+            ]))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Magenta))
+                    .title(format!(
+                        " {} {} ",
+                        if app.pending_open { "open" } else { "save" },
+                        app.pending_path.clone().unwrap_or_default()
+                    )),
+            ),
+            box_area,
+        );
+    } else if app.mode == Mode::Pair {
+        draw_pair(f, app, f.area());
+    } else if app.mode == Mode::Phrase {
         draw_phrase(f, app, f.area());
     } else if app.mode == Mode::Recover {
         draw_recover(f, app, f.area());
@@ -173,6 +200,8 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Accounts => "accounts".into(),
         Mode::Recover => "recover".into(),
         Mode::Phrase => "phrase".into(),
+        Mode::Passphrase => "passphrase".into(),
+        Mode::Pair => "pair".into(),
         Mode::Preview => "preview".into(),
     };
     let status = if app.status.is_empty() {
@@ -316,26 +345,123 @@ fn draw_profile(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
     // 18 pixels per radius: about 24 half-block lines, a size that fits
-    // the commonest terminals with the hex and the note below it.
+    // the commonest terminals.
     let art = crate::codes::contact_code_art(&code, 18);
     let hex = crate::codes::contact_code_hex(&code);
+    let w = area.width.saturating_sub(10).min(88);
+    let inner = w.saturating_sub(2) as usize;
+    // The art keeps its columns: every line gets the same left pad, never
+    // per-line centering (that would shift the half-blocks apart).
+    let art_w = art.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+    let pad = " ".repeat(inner.saturating_sub(art_w) / 2);
+    let mut lines: Vec<Line> = Vec::new();
+    for l in art.lines() {
+        lines.push(Line::from(Span::styled(
+            format!("{pad}{}", l.trim_end()),
+            Style::default().fg(Color::LightBlue),
+        )));
+    }
+    lines.push(Line::from(""));
     // Two 64-character lines, so nothing clips and copying is easy.
-    let hex_lines = format!("{}\n{}", &hex[..64], &hex[64..]);
-    let text = format!(
-        "{art}\n{hex_lines}\n\nEsc closes. A peer pastes the hex, or photographs\nthis art with the Android client when it lands.\n"
-    );
-    let art_lines = art.lines().count() as u16 + 6;
-    let box_area = centered_fixed(area, 60, art_lines.min(area.height));
-    let para = Paragraph::new(text)
-        .block(
+    for half in [&hex[..64], &hex[64..]] {
+        lines.push(Line::from(Span::styled(
+            format!("{pad}{half}"),
+            Style::default().fg(Color::Gray),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!("{pad}A peer pastes the hex, or photographs the art with the Android client when it lands."),
+        Style::default().fg(Color::DarkGray),
+    )));
+    lines.push(Line::from(Span::styled(
+        format!("{pad}c copy  ·  Esc close"),
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )));
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let box_area = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 3,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, box_area);
+    f.render_widget(
+        Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title("this account's contact code")
-                .border_style(Style::default().fg(Color::Cyan)),
-        )
-        .alignment(Alignment::Left);
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(Span::styled(
+                    " contact code ",
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )),
+        ),
+        box_area,
+    );
+}
+
+/// The pairing code, with c to copy it, in 64-character lines.
+fn draw_pair(f: &mut Frame, app: &App, area: Rect) {
+    let Some(code) = &app.pair_code else {
+        return;
+    };
+    let w = area.width.saturating_sub(10).min(88);
+    let inner = w.saturating_sub(2) as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    for chunk in code.as_bytes().chunks(inner.max(16)) {
+        lines.push(Line::from(Span::styled(
+            String::from_utf8_lossy(chunk).into_owned(),
+            Style::default().fg(Color::LightYellow),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "On the new device, paste this code (stillpost-tui --pair CODE).",
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(Span::styled(
+        "It is a secret: show it only to that device.",
+        Style::default().fg(Color::Yellow),
+    )));
+    lines.push(Line::from(Span::styled(
+        "Then here: :pair accept [none|30|all]",
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "c copy  ·  Esc close",
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )));
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let box_area = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 3,
+        width: w,
+        height: h,
+    };
     f.render_widget(Clear, box_area);
-    f.render_widget(para, box_area);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Magenta))
+                    .title(Span::styled(
+                        " pairing code ",
+                        Style::default()
+                            .fg(Color::LightMagenta)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+            )
+            .wrap(Wrap { trim: false }),
+        box_area,
+    );
 }
 
 fn draw_notice(f: &mut Frame, notice: &str, area: Rect) {
@@ -354,25 +480,6 @@ fn draw_notice(f: &mut Frame, notice: &str, area: Rect) {
 }
 
 /// A popup with a fixed height (for content that must not clip), centred.
-fn centered_fixed(outer: Rect, percent_x: u16, height: u16) -> Rect {
-    let free = outer.height.saturating_sub(height);
-    let top = free / 2;
-    let box_area = Rect {
-        x: outer.x,
-        y: outer.y + top,
-        width: outer.width,
-        height,
-    };
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(box_area);
-    horizontal[1]
-}
 
 fn centered(outer: Rect, percent_x: u16, percent_y: u16) -> Rect {
     let popup = Layout::default()

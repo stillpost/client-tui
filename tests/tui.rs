@@ -199,7 +199,7 @@ async fn the_view_paints_the_panes_and_the_profile_art() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("this account's contact code"));
+    assert!(text.contains("contact code"));
     assert!(text.contains('█') || text.contains('▀') || text.contains('▄'));
     let code = alice.client.lock().unwrap().contact_code().unwrap();
     let hex: String = code.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
@@ -422,21 +422,15 @@ async fn a_second_device_pairs_through_the_keymap() {
     tokio::task::block_in_place(|| {
         type_chars(&mut alice, ":pair");
         keys::handle(&mut alice, key(KeyCode::Enter), &wake());
-        let notice = alice.notice.clone().unwrap();
-        assert!(notice.contains("PAIRING CODE"), "{notice}");
-        // The code is the hex lines between the heading and the hint.
-        let hex: String = notice
-            .lines()
-            .filter(|l| {
-                l.len() >= 64 || (!l.is_empty() && l.chars().all(|c| c.is_ascii_hexdigit()))
-            })
-            .filter(|l| l.chars().all(|c| c.is_ascii_hexdigit()))
-            .collect();
+        assert_eq!(alice.mode, stillpost_tui::app::Mode::Pair);
+        let shown = alice.pair_code.clone().unwrap();
+        // The view shows the code itself, hex.
+        let hex: String = shown.chars().filter(|c| c.is_ascii_hexdigit()).collect();
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect();
-        keys::handle(&mut alice, key(KeyCode::Enter), &wake()); // dismiss
+        keys::handle(&mut alice, key(KeyCode::Esc), &wake()); // close the view
         let pending =
             Client::pair_join(Config::new(other.join("store"), "laptop"), &bytes).unwrap();
         // Not accepted yet: the join waits.
