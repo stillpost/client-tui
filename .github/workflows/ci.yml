@@ -13,5 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # The keystore (keyring: libdbus) and BLE (btleplug: libudev)
+      # features build on Linux too.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config libudev-dev
       - run: cargo fmt --check
       - run: cargo build
