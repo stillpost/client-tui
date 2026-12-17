@@ -255,12 +255,9 @@ fn first_home(app: &mut App) -> Option<String> {
 /// Publishes the account's record over all its homes (needs the root
 /// authority, held only in a session begun with --new or --recover).
 fn publish(app: &mut App) {
-    let Some(authority) = app.authority.as_ref() else {
-        app.show_notice(
-            "publishing your record needs your recovery phrase: restart with --recover",
-        );
-        return;
-    };
+    // The root key signs it when this session holds it (--recover); a
+    // current device signs otherwise.
+    let authority = app.authority.as_ref();
     let mut c = app.client.lock().expect("client lock");
     let outcome = crate::homes::publish(&mut c, authority);
     drop(c);
@@ -586,7 +583,15 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             app.set_status("paste the contact code (128 hex characters), Enter to send");
         }
         "mycode" => {
-            app.mode = Mode::Profile;
+            // The profile shows the contact code, which needs a
+            // published record: say so rather than show nothing.
+            let code = app.client.lock().expect("client lock").contact_code();
+            match code {
+                Ok(_) => app.mode = Mode::Profile,
+                Err(e) => app.show_notice(format!(
+                    "no contact code yet ({e}): add a home with :home add ADDRESS and :publish"
+                )),
+            }
         }
         "publish" => publish(app),
         "view" => {

@@ -108,7 +108,7 @@ pub fn trust(client: &mut Client, found: &Found) -> Result<usize, String> {
 /// of them, in order), keeping each home's intro mailbox token where the
 /// current record has one and drawing a fresh one otherwise, then
 /// registers the intro mailbox and publishes at the first two homes.
-pub fn publish(client: &mut Client, authority: &RootAuthority) -> Result<usize, String> {
+pub fn publish(client: &mut Client, authority: Option<&RootAuthority>) -> Result<usize, String> {
     let homes = client.homes().to_vec();
     if homes.is_empty() {
         return Err("this account has no homes; add one with :home add ADDRESS".into());
@@ -138,9 +138,13 @@ pub fn publish(client: &mut Client, authority: &RootAuthority) -> Result<usize, 
         });
     }
     let version = current.map(|r| r.version + 1).unwrap_or(1);
-    client
-        .locator_with_homes(authority, version, entries)
-        .map_err(|e| e.to_string())?;
+    // Root-signed when the phrase is held, device-signed otherwise (the
+    // record then carries the roster chain).
+    match authority {
+        Some(a) => client.locator_with_homes(a, version, entries),
+        None => client.locator_by_device(version, entries),
+    }
+    .map_err(|e| e.to_string())?;
     let first = HttpTransport::new(&homes[0]);
     client
         .register_intro_mailbox(&first)

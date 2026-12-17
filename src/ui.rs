@@ -459,8 +459,22 @@ fn draw_menu(
                 Style::default().fg(accent),
             ),
             Span::styled(format!("{:<16}", row.label), label_style),
-            Span::styled(format!("{:<22}", row.value), value_style),
-            Span::styled(row.detail.clone(), detail_style),
+            Span::styled(
+                if row.value.chars().count() >= 22 {
+                    format!("{}  ", row.value)
+                } else {
+                    format!("{:<22}", row.value)
+                },
+                value_style,
+            ),
+            Span::styled(
+                clip(
+                    &row.detail,
+                    (inner.width as usize)
+                        .saturating_sub(2 + 16 + row.value.chars().count().max(22) + 1),
+                ),
+                detail_style,
+            ),
         ]));
     }
     let body = Rect {
@@ -643,4 +657,14 @@ fn peer_color(id: &str) -> Color {
         .map(|b| (b as usize).wrapping_mul(31))
         .sum();
     PALETTE[sum % PALETTE.len()]
+}
+
+/// The first `n` characters of `s`, with an ellipsis when cut.
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
