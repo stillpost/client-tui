@@ -92,6 +92,8 @@ pub struct App {
     pub settings_path: std::path::PathBuf,
     /// The selected row of the settings overlay.
     pub settings_selected: usize,
+    /// The last peer list read, shown while the poller holds the client.
+    pub peers_cache: Vec<(String, String)>,
     /// The file preview opened with `:view`, and what to call it.
     pub preview: Option<crate::preview::Preview>,
     pub preview_title: String,
@@ -135,6 +137,7 @@ impl App {
             ))),
             settings_path,
             settings_selected: 0,
+            peers_cache: Vec::new(),
             preview: None,
             preview_title: String::new(),
             preview_scroll: 0,
@@ -171,11 +174,32 @@ impl App {
 
     /// The whole peer list for the left pane: contacts first, then
     /// unnamed sessions.
-    pub fn peers(&self) -> Vec<(String, String)> {
-        let mut out = self.contacts();
-        for p in self.sessions_without_contact() {
-            out.push((p.clone(), "(new)".into()));
+    ///
+    /// The poller holds the client for as long as a poll takes (network
+    /// and all), so the UI never waits for it: it takes the list when
+    /// the lock is free and shows the last one otherwise. That is what
+    /// keeps keys responsive while mail is being fetched.
+    pub fn peers(&mut self) -> Vec<(String, String)> {
+        let Ok(c) = self.client.try_lock() else {
+            return self.peers_cache.clone();
+        };
+        let mut out: Vec<(String, String)> = c
+            .contacts
+            .values()
+            .map(|ct| (ct.account_id.clone(), ct.name.clone()))
+            .collect();
+        let me = c.account_id().ok();
+        for a in c.peer_accounts() {
+            if Some(a) == me {
+                continue;
+            }
+            let p: String = a.iter().map(|b| format!("{b:02x}")).collect();
+            if !c.contacts.contains_key(&p) {
+                out.push((p, "(new)".into()));
+            }
         }
+        drop(c);
+        self.peers_cache = out.clone();
         out
     }
 

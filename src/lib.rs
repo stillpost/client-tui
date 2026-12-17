@@ -10,4 +10,5 @@ pub mod onboard;
 pub mod poll;
 pub mod preview;
 pub mod settings;
+pub mod show;
 pub mod ui;

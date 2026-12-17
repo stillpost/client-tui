@@ -386,6 +386,11 @@ fn run(
                         app.set_status("new mail");
                         app.dirty = true;
                     }
+                    poll::PollEvent::Content(peer, line) => {
+                        let hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+                        app.log(&hex, true, &format!("· {line}"));
+                        app.dirty = true;
+                    }
                     poll::PollEvent::Sent(peer, text) => {
                         let hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
                         app.log(&hex, false, &text);

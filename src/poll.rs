@@ -19,6 +19,9 @@ pub enum PollEvent {
     Intro(AccountId, String),
     /// A message from a peer we know.
     Text(AccountId, String),
+    /// Any other content type from a peer, already decoded to a line
+    /// (a reaction, an edit, an attachment, a receipt...).
+    Content(AccountId, String),
     /// A message another of this account's devices sent to a peer.
     Sent(AccountId, String),
     /// Everything went fine and there was nothing new.
@@ -109,10 +112,18 @@ pub fn poll_once(
                 continue;
             }
         };
+        let before = c.messages.len();
         match c.receive_from(&peer, &transport, &dev) {
             Ok(texts) => {
                 for text in texts {
                     out.push(PollEvent::Text(peer, text));
+                }
+                // Everything else that arrived is shown too, decoded:
+                // one line per content type.
+                for m in c.messages[before..].iter() {
+                    if m.direction == "in" && m.content_type != 1 {
+                        out.push(PollEvent::Content(peer, crate::show::describe(m)));
+                    }
                 }
             }
             Err(e) => out.push(PollEvent::Failed(format!("fetch: {e}"))),

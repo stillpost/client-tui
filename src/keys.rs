@@ -784,6 +784,80 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 ),
             }
         }
+        "attach" => {
+            // Content draft, "Attachment": the manifest goes over the
+            // session, the sealed chunks to a file beside it, for the
+            // same hand-off.
+            let Some(path) = args.first() else {
+                app.show_notice(":attach PATH [gzip]");
+                return true;
+            };
+            let Some(peer_hex) = app.open.clone() else {
+                app.show_notice("open a conversation first");
+                return true;
+            };
+            let Some(peer) = codes::peer_id(&peer_hex) else {
+                return true;
+            };
+            let Some(relay) = first_home(app) else {
+                return true;
+            };
+            let gzip = args.get(1).map(String::as_str) == Some("gzip");
+            let data = std::fs::read(path);
+            let data = match data {
+                Ok(d) => d,
+                Err(e) => {
+                    app.show_notice(format!("{path}: {e}"));
+                    return true;
+                }
+            };
+            let mime = mime_of(path);
+            let mut c = app.client.lock().expect("client lock");
+            let cap = c.peer_deposit_capability(&peer).unwrap_or([0u8; 32]);
+            let sent =
+                c.send_attachment(&peer, &data, mime, gzip, &HttpTransport::new(&relay), &cap);
+            let outcome = sent.and_then(|hashes| {
+                let dest = std::path::PathBuf::from(format!("{path}.chunks.pamp"));
+                let n = c.write_chunk_file(&hashes, &dest)?;
+                Ok((n, dest))
+            });
+            drop(c);
+            match outcome {
+                Ok((n, dest)) => {
+                    app.log(&peer_hex, false, &format!("[attached {path}]"));
+                    app.show_notice(format!(
+                        "sent the attachment's manifest; hand over {} ({n} chunk(s))",
+                        dest.display()
+                    ))
+                }
+                Err(e) => app.show_notice(format!("attach failed: {e}")),
+            }
+        }
+        "save" => {
+            // The n-th attachment in the open conversation, opened from
+            // the media store to a path.
+            let (Some(n), Some(dest)) = (
+                args.first().and_then(|a| a.parse::<usize>().ok()),
+                args.get(1),
+            ) else {
+                app.show_notice(":save N PATH  (the Nth attachment in this conversation)");
+                return true;
+            };
+            let Some(peer_hex) = app.open.clone() else {
+                app.show_notice("open a conversation first");
+                return true;
+            };
+            let Some(peer) = codes::peer_id(&peer_hex) else {
+                return true;
+            };
+            let c = app.client.lock().expect("client lock");
+            let r = c.save_attachment(&peer, n, std::path::Path::new(dest));
+            drop(c);
+            match r {
+                Ok(size) => app.show_notice(format!("saved {size} B to {dest}")),
+                Err(e) => app.show_notice(format!("save failed: {e}")),
+            }
+        }
         "report" => {
             // Content draft, "Abuse reporting": the last message received
             // in the open conversation goes back, verbatim with its
@@ -909,11 +983,29 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH\n:add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH  :attach PATH [gzip]  :save N PATH\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}
         other => app.show_notice(format!("unknown command :{other} (try :help)")),
     }
     true
+}
+
+/// A mime type from a file's extension, the common ones.
+fn mime_of(path: &str) -> &'static str {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "rs" | "py" | "go" | "c" | "h" => "text/plain",
+        "json" => "application/json",
+        _ => "application/octet-stream",
+    }
 }
