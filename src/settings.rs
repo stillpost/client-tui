@@ -163,6 +163,38 @@ impl Settings {
     }
 }
 
+/// Settings of the whole store rather than one account: which account a
+/// launch opens when `--account` is not given.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GlobalSettings {
+    pub default_account: String,
+}
+
+impl GlobalSettings {
+    /// One small file at the accounts root.
+    pub fn path(accounts_root: &Path) -> PathBuf {
+        accounts_root.join("tui-default-account")
+    }
+
+    pub fn load(path: &Path) -> Self {
+        let default_account = std::fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        GlobalSettings { default_account }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if self.default_account.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, format!("{}\n", self.default_account))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

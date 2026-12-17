@@ -45,6 +45,7 @@ struct Args {
     lora: Option<String>,
     lora_duty: f64,
     insecure_storage: bool,
+    account: Option<String>,
 }
 
 fn parse_args() -> Option<Args> {
@@ -58,6 +59,7 @@ fn parse_args() -> Option<Args> {
         lora: None,
         lora_duty: 1.0,
         insecure_storage: false,
+        account: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -77,6 +79,7 @@ fn parse_args() -> Option<Args> {
             }
             "--lora" => args.lora = take("--lora"),
             "--insecure-storage" => args.insecure_storage = true,
+            "--account" => args.account = take("--account"),
             "--lora-duty" => {
                 args.lora_duty = take("--lora-duty")
                     .and_then(|s| s.parse().ok())
@@ -121,6 +124,9 @@ fn print_help() {
            --insecure-storage    keep the device keys in the store file instead\n\
                                  of the platform credential store (Keychain,\n\
                                  Credential Manager, Secret Service)\n\
+           --account NAME        open the account in STORE/accounts/NAME\n\
+                                 (main, the default, is STORE itself);\n\
+                                 :account NAME switches this session only\n\
          \n\
          Keys: j/k or arrows move - Enter opens - i writes - r refreshes\n\
          now - Tab switches panes - Esc backs out - : commands (:help).\n\
@@ -137,7 +143,29 @@ fn main() {
         None => return,
     };
     let store = args.store.clone().unwrap_or_else(|| dirs_like_default());
-    let mut config = Config::new(store, "terminal");
+    // Several accounts live side by side: the store itself is "main",
+    // and each other is accounts/<name> under it.
+    let accounts_root = std::path::PathBuf::from(&store);
+    // The default account of a launch: --account, else the store's
+    // remembered choice, else "main".
+    let global_path = stillpost_tui::settings::GlobalSettings::path(&accounts_root);
+    let global_settings = stillpost_tui::settings::GlobalSettings::load(&global_path);
+    let initial_account = args
+        .account
+        .clone()
+        .or_else(|| {
+            (!global_settings.default_account.is_empty())
+                .then(|| global_settings.default_account.clone())
+        })
+        .unwrap_or_else(|| "main".into());
+    let mut config = if initial_account != "main" {
+        Config::new(
+            accounts_root.join("accounts").join(&initial_account),
+            "terminal",
+        )
+    } else {
+        Config::new(&store, "terminal")
+    };
     // The device key seeds go to the platform's credential store unless
     // the user opts out (client keystore module): Keychain on macOS,
     // Credential Manager on Windows, Secret Service on Linux.
@@ -277,6 +305,10 @@ fn main() {
 
     let shared = Arc::new(Mutex::new(client));
     let mut app = App::new(shared.clone(), authority, config.clone());
+    app.accounts_root = accounts_root;
+    app.active_account = initial_account;
+    app.global_settings = global_settings;
+    app.global_path = global_path;
     // Each hop's signed record is read and checked once, at start.
     for url in &args.hops {
         match Client::onion_hop(url) {

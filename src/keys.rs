@@ -73,10 +73,29 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
     }
 }
 
+/// Every account a launch could open: "main" (the store itself) and the
+/// directories under accounts/ that hold a client store.
+pub fn account_names(app: &App) -> Vec<String> {
+    let mut names = Vec::new();
+    if app.accounts_root.join("client.json").exists() {
+        names.push("main".to_string());
+    }
+    if let Ok(rd) = std::fs::read_dir(app.accounts_root.join("accounts")) {
+        for e in rd.flatten() {
+            if e.path().join("client.json").exists() {
+                names.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    names
+}
+
 /// The settings overlay: `j`/`k` select, Enter cycles the value, Esc or
-/// `q` closes, and every change is written back.
+/// `q` closes, and every change is written back. The first rows are the
+/// account's own settings (in its store); the last is the store-wide
+/// default account.
 fn handle_settings(app: &mut App, key: KeyEvent) -> bool {
-    let rows = app.settings.lock().expect("settings lock").rows().len();
+    let rows = app.settings.lock().expect("settings lock").rows().len() + 1;
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::List,
         KeyCode::Char('j') | KeyCode::Down => {
@@ -86,6 +105,20 @@ fn handle_settings(app: &mut App, key: KeyEvent) -> bool {
             app.settings_selected = (app.settings_selected + rows - 1) % rows;
         }
         KeyCode::Enter | KeyCode::Char(' ') => {
+            if app.settings_selected == rows - 1 {
+                // The default account: cycle through the ones present.
+                let names = account_names(app);
+                if !names.is_empty() {
+                    let i = names
+                        .iter()
+                        .position(|n| *n == app.global_settings.default_account)
+                        .map(|i| (i + 1) % names.len())
+                        .unwrap_or(0);
+                    app.global_settings.default_account = names[i].clone();
+                    let _ = app.global_settings.save(&app.global_path);
+                }
+                return true;
+            }
             let mut settings = app.settings.lock().expect("settings lock");
             settings.cycle(app.settings_selected);
             let _ = settings.save(&app.settings_path);
@@ -452,10 +485,89 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 Err(e) => app.show_notice(format!("view failed: {e}")),
             }
         }
+        "accounts" => {
+            // Every account under the store, this one marked.
+            let mut names = Vec::new();
+            if app.accounts_root.join("client.json").exists() {
+                names.push("main".to_string());
+            }
+            if let Ok(rd) = std::fs::read_dir(app.accounts_root.join("accounts")) {
+                for e in rd.flatten() {
+                    if e.path().join("client.json").exists() {
+                        names.push(e.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            let lines: Vec<String> = names
+                .iter()
+                .map(|n| {
+                    if *n == app.active_account {
+                        format!("* {n}  (this session)")
+                    } else {
+                        format!("  {n}")
+                    }
+                })
+                .collect();
+            app.show_notice(format!(
+                "ACCOUNTS ({})\n\n{}\n\n:account NAME switches this session only: other terminals keep their own",
+                app.accounts_root.display(),
+                lines.join("\n")
+            ));
+        }
+        "account" | "switch" => {
+            // Session-only by design: nothing is written, so another
+            // terminal on the same store stays where it was.
+            let Some(name) = args.first() else {
+                app.show_notice(":account NAME  (:accounts lists them)");
+                return true;
+            };
+            let dir = if name == "main" {
+                app.accounts_root.clone()
+            } else {
+                app.accounts_root.join("accounts").join(name)
+            };
+            if !dir.join("client.json").exists() {
+                app.show_notice(format!(
+                    "no account {name} in {}: start stillpost-tui with --store {} (it opens onboarding) to make one",
+                    app.accounts_root.display(),
+                    dir.display()
+                ));
+                return true;
+            }
+            let opened =
+                stillpost_client::Client::open(stillpost_client::Config::new(&dir, "terminal"));
+            match opened {
+                Ok(fresh) => {
+                    *app.client.lock().expect("client lock") = fresh;
+                    app.config.storage = dir;
+                    app.active_account = name.clone();
+                    app.authority = None;
+                    app.open = None;
+                    app.selected = 0;
+                    app.logs.clear();
+                    app.peers_cache.clear();
+                    app.mode = Mode::List;
+                    app.set_status(format!("switched to {name} (this session only)"));
+                }
+                Err(e) => app.show_notice(format!("could not open {name}: {e}")),
+            }
+        }
         "settings" | "options" | "opts" => {
             if args.is_empty() {
                 app.settings_selected = 0;
                 app.mode = Mode::Settings;
+            } else if matches!(args[0].as_str(), "default_account" | "default") {
+                let name = args.get(1).cloned().unwrap_or_default();
+                if account_names(app).contains(&name) {
+                    app.global_settings.default_account = name.clone();
+                    match app.global_settings.save(&app.global_path) {
+                        Ok(()) => app.show_notice(format!("a launch now opens {name} by default")),
+                        Err(e) => app.show_notice(format!(":settings {e}")),
+                    }
+                } else {
+                    app.show_notice(format!("no account {name}: :accounts lists them"));
+                }
+                return true;
             } else {
                 let mut settings = app.settings.lock().expect("settings lock");
                 let r = settings.set(&args[0], &args[1..].join(" "));
@@ -983,7 +1095,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH  :attach PATH [gzip]  :save N PATH\n:add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH  :attach PATH [gzip]  :save N PATH\n:accounts  :account NAME\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}

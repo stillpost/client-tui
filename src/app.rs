@@ -94,6 +94,15 @@ pub struct App {
     pub settings_selected: usize,
     /// The last peer list read, shown while the poller holds the client.
     pub peers_cache: Vec<(String, String)>,
+    /// The directory holding every account: `main` is the store itself,
+    /// and each other account is `accounts/<name>` under it.
+    pub accounts_root: std::path::PathBuf,
+    /// The account this session is on (nothing is written back: another
+    /// terminal keeps its own).
+    pub active_account: String,
+    /// The store-wide settings (the default account at launch).
+    pub global_settings: crate::settings::GlobalSettings,
+    pub global_path: std::path::PathBuf,
     /// The file preview opened with `:view`, and what to call it.
     pub preview: Option<crate::preview::Preview>,
     pub preview_title: String,
@@ -138,6 +147,10 @@ impl App {
             settings_path,
             settings_selected: 0,
             peers_cache: Vec::new(),
+            accounts_root: std::path::PathBuf::new(),
+            active_account: "main".into(),
+            global_settings: Default::default(),
+            global_path: std::path::PathBuf::new(),
             preview: None,
             preview_title: String::new(),
             preview_scroll: 0,

@@ -468,3 +468,57 @@ async fn a_second_device_pairs_through_the_keymap() {
         assert!(alice.peers().is_empty(), "and it is not listed as a peer");
     });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_switch_is_session_only() {
+    let url = relay().await;
+    tokio::task::block_in_place(|| {
+        let (mut a, root) = account("one", &url, [0x31; 32]);
+        let (b, other) = account("two", &url, [0x32; 32]);
+        // "two" lives under the first account's store: accounts/two.
+        let two_dir = root.join("store").join("accounts").join("two");
+        std::fs::create_dir_all(two_dir.parent().unwrap()).unwrap();
+        std::fs::rename(other.join("store"), &two_dir).unwrap();
+        drop(b);
+        a.accounts_root = root.join("store");
+        a.global_path = stillpost_tui::settings::GlobalSettings::path(&a.accounts_root);
+        a.active_account = "main".into();
+        let one_id = a.client.lock().unwrap().account_id().unwrap();
+        // :account two switches this session.
+        type_chars(&mut a, ":account two");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        let two_id = a.client.lock().unwrap().account_id().unwrap();
+        assert_ne!(one_id, two_id, "the session is on another account");
+        assert_eq!(a.active_account, "two");
+        // :accounts lists both, this one marked.
+        type_chars(&mut a, ":accounts");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        let notice = a.notice.clone().unwrap();
+        assert!(notice.contains("main"), "{notice}");
+        assert!(notice.contains("* two"), "{notice}");
+        // Any key dismisses a notice; then the next command.
+        a.notice = None;
+        a.mode = stillpost_tui::app::Mode::List;
+        // And back: the switch is not written anywhere.
+        type_chars(&mut a, ":account main");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.client.lock().unwrap().account_id().unwrap(), one_id);
+        // The default account is a store-wide setting: a launch opens it.
+        type_chars(&mut a, ":settings default_account two");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.global_settings.default_account, "two");
+        assert_eq!(
+            stillpost_tui::settings::GlobalSettings::load(&a.global_path).default_account,
+            "two"
+        );
+        // An account that does not exist is refused.
+        type_chars(&mut a, ":settings default_account nope");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.global_settings.default_account, "two");
+        // A missing account is refused with a way to make one.
+        type_chars(&mut a, ":account nope");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        let notice = a.notice.clone().unwrap();
+        assert!(notice.contains("onboarding"), "{notice}");
+    });
+}

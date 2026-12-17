@@ -295,7 +295,19 @@ fn centered(outer: Rect, percent_x: u16, percent_y: u16) -> Rect {
 
 /// The settings overlay: one row per setting, the selected one marked.
 fn draw_settings(f: &mut Frame, app: &mut App, area: Rect) {
-    let rows = app.settings.lock().expect("settings lock").rows();
+    let mut rows = app.settings.lock().expect("settings lock").rows();
+    // The one store-wide row: which account a launch opens.
+    rows.push((
+        "default account",
+        format!(
+            "{} (opened on launch; :account switches this session only)",
+            if app.global_settings.default_account.is_empty() {
+                "main".to_string()
+            } else {
+                app.global_settings.default_account.clone()
+            }
+        ),
+    ));
     let lines: Vec<Line> = rows
         .iter()
         .enumerate()
