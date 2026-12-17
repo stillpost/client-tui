@@ -261,7 +261,11 @@ async fn a_silent_canary_is_shown_loudly() {
         / 60;
     let with_canary = stillpost_relay::Relay::new().with_home_key(&SEED).unwrap();
     with_canary
-        .publish_statement(Statement::Canary { bucket })
+        .publish_statement(Statement::Canary {
+            bucket,
+            sequence: 0,
+            previous: [0u8; 32],
+        })
         .unwrap();
     let url = relay_with(with_canary).await;
     let (alice, _base) = account("canary", &url, [0xc1; 32]);
