@@ -44,6 +44,17 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
                 app.mode = Mode::List;
                 true
             }
+            KeyCode::Char('c') => {
+                let code = app.client.lock().expect("client lock").contact_code();
+                match code.map(|c| copy_to_clipboard(&crate::codes::contact_code_hex(&c))) {
+                    Ok(Ok(())) => {
+                        app.set_status("contact code copied: clear the clipboard after sharing it")
+                    }
+                    Ok(Err(e)) => app.set_status(format!("could not copy: {e}")),
+                    Err(e) => app.set_status(format!("no code to copy: {e}")),
+                }
+                true
+            }
             _ => true,
         },
         Mode::List | Mode::Conversation => handle_browse(app, key, wake),
@@ -650,9 +661,14 @@ pub const COMMANDS: &[Command] = &[
         about: "paste a contact code",
     },
     Command {
+        name: "code",
+        subs: &[],
+        about: "this account's code as Stillcode art (c copies)",
+    },
+    Command {
         name: "mycode",
         subs: &[],
-        about: "this account's code as Stillcode art",
+        about: "alias of :code",
     },
     Command {
         name: "publish",
@@ -872,7 +888,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             app.mode = Mode::Paste;
             app.set_status("paste the contact code (128 hex characters), Enter to send");
         }
-        "mycode" => {
+        "code" | "mycode" => {
             // The profile shows the contact code, which needs a
             // published record: say so rather than show nothing.
             let code = app.client.lock().expect("client lock").contact_code();
@@ -1425,11 +1441,14 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                     }
                 }
                 (_, Some(_)) => app.mode = Mode::Phrase,
-                (_, None) => {
+                (Some("enter"), None) | (None, None) if app.authority.is_none() => {
                     app.recover_words = vec![String::new(); 24];
                     app.recover_box = 0;
                     app.mode = Mode::Recover;
                 }
+                (_, None) => app.show_notice(
+                    "your root key is in hand for this session already (it is never stored). :publish can sign with it; :recovery enter asks for it again.",
+                ),
             }
         }
         "report" => {

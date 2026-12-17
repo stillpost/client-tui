@@ -98,6 +98,9 @@ pub fn poll_once(
                 out.push(PollEvent::Intro(peer, text));
             }
         }
+        // A record not built yet is not a home failure (:code builds
+        // one); anything else is.
+        Err(e) if e.to_string().contains("no locator record") => {}
         Err(e) => out.push(PollEvent::Failed(format!("intro: {e}"))),
     }
     // Every session's mailbox, on both homes (relay draft, "Homes, two
