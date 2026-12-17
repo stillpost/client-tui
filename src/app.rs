@@ -114,6 +114,8 @@ pub struct App {
     pub settings_selected: usize,
     /// The last peer list read, shown while the poller holds the client.
     pub peers_cache: Vec<(String, String)>,
+    /// A newer release the check found (`:update` applies it).
+    pub update_available: Option<String>,
     /// The directory holding every account: `main` is the store itself,
     /// and each other account is `accounts/<name>` under it.
     pub accounts_root: std::path::PathBuf,
@@ -203,6 +205,7 @@ impl App {
             settings_path,
             settings_selected: 0,
             peers_cache: Vec::new(),
+            update_available: None,
             accounts_root: std::path::PathBuf::new(),
             active_account: "main".into(),
             global_settings: Default::default(),

@@ -249,7 +249,8 @@ impl Handoff {
         (i == raw.len()).then_some(out)
     }
 
-    fn wipe(&mut self) {
+    /// Zeroes the secrets this handoff held.
+    pub fn wipe(&mut self) {
         use zeroize::Zeroize;
         if let Some(mut seed) = self.root_seed.take() {
             seed.zeroize();
@@ -257,6 +258,12 @@ impl Handoff {
         if let Some(mut ent) = self.phrase_entropy.take() {
             ent.zeroize();
         }
+    }
+}
+
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 
@@ -315,7 +322,7 @@ pub fn signal_ready() {
 /// came. On success the caller quits (the child owns the terminal).
 #[cfg(unix)]
 pub fn hand_off(binary: &Path, handoff: &Handoff) -> Result<(), String> {
-    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::os::fd::IntoRawFd;
     use std::os::unix::process::CommandExt;
 
     let (mut writer, reader) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;

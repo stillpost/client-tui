@@ -32,6 +32,8 @@ pub enum PollEvent {
     /// disclosed a seizure: shown loudly (relay draft, "Canary and
     /// seizure disclosure": "clients MUST refuse loudly and migrate").
     Home(String),
+    /// A newer release than this binary (`:update` applies it).
+    Update(String),
     /// Something the client says the user must be told (a pending or
     /// vetoed locator change, a lease running out, an abuse report, an
     /// empty one-time spool): shown once as a notice.

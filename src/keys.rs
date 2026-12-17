@@ -823,6 +823,11 @@ pub const COMMANDS: &[Command] = &[
         about: "save an attachment of the conversation",
     },
     Command {
+        name: "update",
+        subs: &["apply", "check"],
+        about: "update to a signed release, keeping the session",
+    },
+    Command {
         name: "settings",
         subs: &["canary", "pair_history", "default_account"],
         about: "the settings menu",
@@ -1139,6 +1144,111 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                     app.set_status("profile line saved on this device");
                 }
                 _ => app.show_notice(":profile  |  :profile name TEXT  |  :profile about TEXT"),
+            }
+        }
+        "update" => {
+            // :update checks; :update apply verifies and restarts into it.
+            let release = match crate::update::fetch_latest() {
+                Ok(r) => r,
+                Err(e) => {
+                    app.show_notice(format!("update check failed: {e}"));
+                    return true;
+                }
+            };
+            if !crate::update::is_newer(&release.tag, env!("CARGO_PKG_VERSION")) {
+                app.set_status(format!(
+                    "up to date: v{} is the latest",
+                    env!("CARGO_PKG_VERSION")
+                ));
+                return true;
+            }
+            app.update_available = Some(release.tag.clone());
+            if args.first().map(String::as_str) != Some("apply") {
+                app.show_notice(format!(
+                    "{} is available (you run v{}). :update apply downloads it, checks its signature and restarts into it, keeping this session.",
+                    release.tag,
+                    env!("CARGO_PKG_VERSION")
+                ));
+                return true;
+            }
+            let target = crate::update::target();
+            let Some((bin, bundle)) = crate::update::assets_for(&release, &target) else {
+                app.show_notice(format!("no release binary for {target}"));
+                return true;
+            };
+            let dir = std::env::temp_dir().join(format!("stillpost-update-{}", std::process::id()));
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                app.show_notice(format!("update: {e}"));
+                return true;
+            }
+            let bin_path = dir.join(&bin.name);
+            let bundle_path = dir.join(&bundle.name);
+            if let Err(e) = crate::update::download(&bin.url, &bin_path)
+                .and_then(|()| crate::update::download(&bundle.url, &bundle_path))
+            {
+                app.show_notice(format!("update download failed: {e}"));
+                return true;
+            }
+            // The signature is checked with cosign against the release
+            // workflow's identity. Without cosign, nothing is applied.
+            match crate::update::cosign_verify(&bin_path, &bundle_path).status() {
+                Ok(st) if st.success() => {}
+                Ok(st) => {
+                    app.show_notice(format!(
+                        "the release signature did not verify (cosign exit {}): not applied",
+                        st.code().unwrap_or(-1)
+                    ));
+                    return true;
+                }
+                Err(e) => {
+                    app.show_notice(format!(
+                        "cosign is needed to verify the release ({e}): not applied"
+                    ));
+                    return true;
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
+            }
+            // The screen goes to the session file; the secrets go over
+            // the pipe; nothing else is written.
+            let session = crate::update::SessionFile {
+                active_account: app.active_account.clone(),
+                open: app.open.clone(),
+                selected: app.selected,
+                pane: format!("{:?}", app.pane),
+                logs: app
+                    .logs
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.iter().map(|e| (e.from_peer, e.text.clone())).collect(),
+                        )
+                    })
+                    .collect(),
+            };
+            if let Err(e) = session.save(&app.config.storage) {
+                app.show_notice(format!("could not save the session: {e}"));
+                return true;
+            }
+            let handoff = crate::update::Handoff {
+                root_seed: app.authority.as_ref().map(|a| a.to_seed()),
+                phrase_entropy: app
+                    .held_phrase
+                    .as_ref()
+                    .and_then(|p| stillpost_client::protocol::phrase::phrase_entropy(p).ok()),
+            };
+            match crate::update::hand_off(&bin_path, &handoff) {
+                // The child owns the terminal now: no restore, no save.
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    let _ =
+                        std::fs::remove_file(crate::update::SessionFile::path(&app.config.storage));
+                    app.show_notice(format!("update failed: {e}"));
+                }
             }
         }
         "settings" => {

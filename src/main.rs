@@ -178,7 +178,7 @@ fn main() {
     // that creates or recovers the account keeps its root authority
     // until it ends, so it can publish the account's record when homes
     // are added; an opened store holds no root key.
-    let (client, authority) = if let Some(code) = &args.pair {
+    let (client, mut authority) = if let Some(code) = &args.pair {
         // A new device: join, then wait for the existing device to
         // accept (:pair accept there).
         let bytes: Option<Vec<u8>> = (0..code.trim().len())
@@ -301,6 +301,24 @@ fn main() {
             }
         }
     };
+    // A restart for an update handed this session's secrets over fd 3:
+    // the root key and the phrase entropy, never through the disk.
+    let mut handed_phrase = None;
+    if let Some(mut incoming) = stillpost_tui::update::Incoming::from_env() {
+        match incoming.read() {
+            Ok(h) => {
+                if authority.is_none() {
+                    if let Some(seed) = &h.root_seed {
+                        authority = stillpost_client::RootAuthority::from_seed(seed).ok();
+                    }
+                }
+                if let Some(ent) = h.phrase_entropy {
+                    handed_phrase = stillpost_client::protocol::phrase::encode_phrase(&ent).ok();
+                }
+            }
+            Err(e) => eprintln!("update handoff: {e}"),
+        }
+    }
     let homes = client.homes().to_vec();
 
     let shared = Arc::new(Mutex::new(client));
@@ -309,6 +327,25 @@ fn main() {
     app.active_account = initial_account;
     app.global_settings = global_settings;
     app.global_path = global_path;
+    app.held_phrase = handed_phrase;
+    // The screen comes back whole after an update restart (no secrets
+    // in this file).
+    if let Some(sess) = stillpost_tui::update::SessionFile::take(&app.config.storage) {
+        if !sess.active_account.is_empty() {
+            app.active_account = sess.active_account;
+        }
+        app.open = sess.open;
+        app.selected = sess.selected;
+        for (peer, lines) in sess.logs {
+            app.logs.insert(
+                peer,
+                lines
+                    .into_iter()
+                    .map(|(from_peer, text)| stillpost_tui::app::LogEntry { from_peer, text })
+                    .collect(),
+            );
+        }
+    }
     // Each hop's signed record is read and checked once, at start.
     for url in &args.hops {
         match Client::onion_hop(url) {
@@ -333,6 +370,22 @@ fn main() {
 
     let wake = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<(u64, Vec<poll::PollEvent>)>();
+    // A release check at start, in the background: it reads only, and the
+    // update itself always waits for the user.
+    {
+        let update_tx = tx.clone();
+        let update_gen = app.generation.clone();
+        std::thread::spawn(move || {
+            if let Ok(r) = stillpost_tui::update::fetch_latest() {
+                if stillpost_tui::update::is_newer(&r.tag, env!("CARGO_PKG_VERSION")) {
+                    let _ = update_tx.send((
+                        update_gen.load(std::sync::atomic::Ordering::Relaxed),
+                        vec![poll::PollEvent::Update(r.tag)],
+                    ));
+                }
+            }
+        });
+    }
     // A LoRa link through an RNode, configured as agreed out of band
     // with the peer (LoRa draft, "Discovery").
     if let Some(spec) = &args.lora {
@@ -363,6 +416,8 @@ fn main() {
         std::io::stdout(),
         ratatui::crossterm::terminal::SetTitle(format!("stillpost-tui: {}", config.device_name))
     );
+    // The new session is up: the process that spawned us may stop waiting.
+    stillpost_tui::update::signal_ready();
     let code = run(&mut terminal, &mut app, &rx, &wake);
     restore();
     if let Err(e) = app.client.lock().expect("client lock").save() {
@@ -463,6 +518,11 @@ fn run(
                         app.dirty = true;
                     }
                     poll::PollEvent::Quiet => app.busy_frames = 0,
+                    poll::PollEvent::Update(tag) => {
+                        app.update_available = Some(tag.clone());
+                        app.set_status(format!("{tag} is available: :update applies it"));
+                        app.dirty = true;
+                    }
                     poll::PollEvent::Failed(why) => {
                         app.set_status(why);
                         app.dirty = true;

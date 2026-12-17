@@ -4070,9 +4070,9 @@ checksum = "b24c53780d6f1bbccadbd3aa40eb09d866d32654d258e95df32e24cd8f48fdb0"
 
 [[package]]
 name = "stillpost-client"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dc4ed3717c458dea659a001bbdec02bb2e575282997c4ae39e986063972cc9f"
+checksum = "3102873a11f487df4c94eac2dc7a0d63afaccfc47b3c5064129aff9f70d127f4"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -4102,8 +4102,8 @@ dependencies = [
 
 [[package]]
 name = "stillpost-relay"
-version = "0.9.10"
-source = "git+https://github.com/stillpost/relay#e97dee3527afe02e57b5139febaca4e9e7f0beda"
+version = "0.9.11"
+source = "git+https://github.com/stillpost/relay#fefd081d83be08280cbfc72f839e33ffc501d32d"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "stillpost-tui"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
