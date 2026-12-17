@@ -36,6 +36,9 @@ pub enum Mode {
     ConfirmHome,
     /// The settings overlay (`:settings`): j/k select, Enter cycles.
     Settings,
+    /// The account menu (`:accounts`): Enter switches, `d` sets the
+    /// launch default, `n` starts a new one.
+    Accounts,
     /// A file opened with `:view`, drawn over the screen.
     Preview,
 }
@@ -119,6 +122,8 @@ pub struct App {
     /// become, and the one selected with the arrow keys.
     pub suggestions: Vec<String>,
     pub suggestion_sel: usize,
+    /// The selected row of the account menu.
+    pub accounts_sel: usize,
     /// Frames left of the activity spinner: set when a poll is asked for,
     /// cleared by the poller's quiet answer.
     pub busy_frames: u8,
@@ -166,6 +171,7 @@ impl App {
             busy_frames: 0,
             suggestions: Vec::new(),
             suggestion_sel: 0,
+            accounts_sel: 0,
         }
     }
 

@@ -494,16 +494,15 @@ async fn an_account_switch_is_session_only() {
         let two_id = a.client.lock().unwrap().account_id().unwrap();
         assert_ne!(one_id, two_id, "the session is on another account");
         assert_eq!(a.active_account, "two");
-        // :accounts lists both, this one marked.
+        // :accounts opens the account menu: Enter switches to the
+        // selected account (the first is main), Esc closes.
         type_chars(&mut a, ":accounts");
         keys::handle(&mut a, key(KeyCode::Enter), &wake());
-        let notice = a.notice.clone().unwrap();
-        assert!(notice.contains("main"), "{notice}");
-        assert!(notice.contains("* two"), "{notice}");
-        // Any key dismisses a notice; then the next command.
-        a.notice = None;
-        a.mode = stillpost_tui::app::Mode::List;
-        // And back: the switch is not written anywhere.
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Accounts);
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.client.lock().unwrap().account_id().unwrap(), one_id);
+        assert_eq!(a.active_account, "main");
+        // And back again by name: the switch is not written anywhere.
         type_chars(&mut a, ":account main");
         keys::handle(&mut a, key(KeyCode::Enter), &wake());
         assert_eq!(a.client.lock().unwrap().account_id().unwrap(), one_id);

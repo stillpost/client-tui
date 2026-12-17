@@ -50,6 +50,7 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         Mode::Notice => true,
         Mode::ConfirmHome => handle_confirm_home(app, key),
         Mode::Settings => handle_settings(app, key),
+        Mode::Accounts => handle_accounts(app, key),
         Mode::Preview => {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
@@ -70,6 +71,78 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
             }
             true
         }
+    }
+}
+
+/// The account menu: j/k select, Enter switches this session to the
+/// account, `d` makes it the launch default, `n` starts a new one (the
+/// command line opens pre-filled), Esc closes.
+fn handle_accounts(app: &mut App, key: KeyEvent) -> bool {
+    let names = account_names(app);
+    if names.is_empty() {
+        app.mode = Mode::List;
+        return true;
+    }
+    app.accounts_sel = app.accounts_sel.min(names.len() - 1);
+    let selected = names[app.accounts_sel].clone();
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::List,
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.accounts_sel = (app.accounts_sel + 1) % names.len()
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.accounts_sel = (app.accounts_sel + names.len() - 1) % names.len()
+        }
+        KeyCode::Enter => {
+            app.mode = Mode::List;
+            switch_account(app, &selected);
+        }
+        KeyCode::Char('d') => {
+            app.global_settings.default_account = selected;
+            match app.global_settings.save(&app.global_path) {
+                Ok(()) => app.set_status("the default account for a launch is set"),
+                Err(e) => app.show_notice(format!("could not save: {e}")),
+            }
+        }
+        KeyCode::Char('n') => {
+            app.mode = Mode::Command;
+            app.input = "account new ".into();
+            refresh_suggestions(app);
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Switches this session to an account by name (nothing is written, so
+/// another terminal on the same store keeps its own).
+fn switch_account(app: &mut App, name: &str) {
+    let dir = if name == "main" {
+        app.accounts_root.clone()
+    } else {
+        app.accounts_root.join("accounts").join(name)
+    };
+    if !dir.join("client.json").exists() {
+        app.show_notice(format!(
+            "no account {name} in {}",
+            app.accounts_root.display()
+        ));
+        return;
+    }
+    match stillpost_client::Client::open(stillpost_client::Config::new(&dir, "terminal")) {
+        Ok(fresh) => {
+            *app.client.lock().expect("client lock") = fresh;
+            app.config.storage = dir;
+            app.active_account = name.to_string();
+            app.authority = None;
+            app.open = None;
+            app.selected = 0;
+            app.logs.clear();
+            app.peers_cache.clear();
+            app.mode = Mode::List;
+            app.set_status(format!("switched to {name} (this session only)"));
+        }
+        Err(e) => app.show_notice(format!("could not open {name}: {e}")),
     }
 }
 
@@ -390,9 +463,12 @@ const COMPLETIONS: &[(&str, &[&str])] = &[
     ("add", &[]),
     ("mycode", &[]),
     ("publish", &[]),
-    ("settings", &["canary", "pair_history"]),
-    ("options", &[]),
-    ("opts", &[]),
+    ("accounts", &[]),
+    ("account", &["new"]),
+    ("view", &[]),
+    ("attach", &[]),
+    ("save", &[]),
+    ("settings", &["canary", "pair_history", "default_account"]),
     ("canary", &["on", "off"]),
     ("pair", &["accept"]),
     ("homes", &[]),
@@ -439,9 +515,14 @@ fn candidates(line: &str) -> (String, String, Vec<String>) {
 /// the command line).
 fn refresh_suggestions(app: &mut App) {
     let mut list = candidates(&app.input).2;
-    // `:account <word>` completes the accounts themselves.
-    if app.input.starts_with("account ") && !app.input.trim_end().contains(' ') {
-        list = account_names(app);
+    // `:account <word>` completes the accounts themselves (and `new`).
+    if let Some(rest) = app.input.strip_prefix("account ") {
+        if !rest.trim_end().contains(' ') {
+            let word = rest;
+            let mut names = account_names(app);
+            names.push("new".into());
+            list = names.into_iter().filter(|n| n.starts_with(word)).collect();
+        }
     }
     app.suggestions = list;
     app.suggestion_sel = 0;
@@ -531,35 +612,11 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             }
         }
         "accounts" => {
-            // Every account under the store, this one marked.
-            let mut names = Vec::new();
-            if app.accounts_root.join("client.json").exists() {
-                names.push("main".to_string());
-            }
-            if let Ok(rd) = std::fs::read_dir(app.accounts_root.join("accounts")) {
-                for e in rd.flatten() {
-                    if e.path().join("client.json").exists() {
-                        names.push(e.file_name().to_string_lossy().into_owned());
-                    }
-                }
-            }
-            let lines: Vec<String> = names
-                .iter()
-                .map(|n| {
-                    if *n == app.active_account {
-                        format!("* {n}  (this session)")
-                    } else {
-                        format!("  {n}")
-                    }
-                })
-                .collect();
-            app.show_notice(format!(
-                "ACCOUNTS ({})\n\n{}\n\n:account NAME switches this session only: other terminals keep their own",
-                app.accounts_root.display(),
-                lines.join("\n")
-            ));
+            // The account menu: every account under the store.
+            app.accounts_sel = 0;
+            app.mode = Mode::Accounts;
         }
-        "account" | "switch" => {
+        "account" => {
             // Session-only by design: nothing is written, so another
             // terminal on the same store stays where it was.
             let Some(name) = args.first().cloned() else {
@@ -621,25 +678,9 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 ));
                 return true;
             }
-            let opened =
-                stillpost_client::Client::open(stillpost_client::Config::new(&dir, "terminal"));
-            match opened {
-                Ok(fresh) => {
-                    *app.client.lock().expect("client lock") = fresh;
-                    app.config.storage = dir;
-                    app.active_account = name.clone();
-                    app.authority = None;
-                    app.open = None;
-                    app.selected = 0;
-                    app.logs.clear();
-                    app.peers_cache.clear();
-                    app.mode = Mode::List;
-                    app.set_status(format!("switched to {name} (this session only)"));
-                }
-                Err(e) => app.show_notice(format!("could not open {name}: {e}")),
-            }
+            switch_account(app, &name);
         }
-        "settings" | "options" | "opts" => {
+        "settings" => {
             if args.is_empty() {
                 app.settings_selected = 0;
                 app.mode = Mode::Settings;
@@ -1206,5 +1247,30 @@ fn mime_of(path: &str) -> &'static str {
         "txt" | "md" | "rs" | "py" | "go" | "c" | "h" => "text/plain",
         "json" => "application/json",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_completes_by_prefix() {
+        for cmd in [
+            "accounts", "account", "view", "attach", "save", "settings", "pair", "home", "file",
+            "canary", "revoke", "lora",
+        ] {
+            let prefix = &cmd[..3.min(cmd.len())];
+            let (_, _, list) = candidates(prefix);
+            assert!(
+                list.iter().any(|c| c == cmd),
+                "{cmd} is missing from the completions of {prefix:?}: {list:?}"
+            );
+        }
+        // Subcommands after a command.
+        assert_eq!(candidates("pair ").2, vec!["accept"]);
+        assert_eq!(candidates("file re").2, vec!["read"]);
+        // Nothing after an unknown command.
+        assert!(candidates("nope ").2.is_empty());
     }
 }

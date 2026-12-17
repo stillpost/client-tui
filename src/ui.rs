@@ -38,6 +38,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.mode == Mode::Settings {
         draw_settings(f, app, f.area());
     }
+    if app.mode == Mode::Accounts {
+        draw_accounts(f, app, f.area());
+    }
     if app.mode == Mode::Preview {
         draw_preview(f, app, f.area());
     }
@@ -163,6 +166,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Notice => "notice".into(),
         Mode::ConfirmHome => "home".into(),
         Mode::Settings => "settings".into(),
+        Mode::Accounts => "accounts".into(),
         Mode::Preview => "preview".into(),
     };
     let status = if app.status.is_empty() {
@@ -379,74 +383,208 @@ fn centered(outer: Rect, percent_x: u16, percent_y: u16) -> Rect {
         .split(popup[1])[1]
 }
 
-/// The settings overlay: one row per setting, the selected one marked.
-fn draw_settings(f: &mut Frame, app: &mut App, area: Rect) {
-    let mut rows = app.settings.lock().expect("settings lock").rows();
-    // The one store-wide row: which account a launch opens.
-    rows.push((
-        "default account",
-        format!(
-            "{} (opened on launch; :account switches this session only)",
-            if app.global_settings.default_account.is_empty() {
-                "main".to_string()
-            } else {
-                app.global_settings.default_account.clone()
-            }
-        ),
-    ));
-    let lines: Vec<Line> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, (key, value))| {
-            let mark = if i == app.settings_selected {
-                "▸ "
-            } else {
-                "  "
-            };
-            Line::from(format!("{mark}{key:<14} {value}"))
-        })
-        .collect();
-    let mut all = vec![Line::from(
-        "Settings (j/k select, Enter changes, Esc closes)",
-    )];
-    all.push(Line::from(""));
-    all.extend(lines);
-    let w = area.width.min(80);
-    let h = (all.len() as u16 + 4).min(area.height);
-    let box_area = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
+/// One row of a full-screen menu.
+pub struct MenuRow {
+    /// A section header when `label` is empty and `value` is set.
+    pub label: String,
+    pub value: String,
+    pub detail: String,
+}
+
+/// A full-screen menu, laid out like the home screen: a titled frame,
+/// section headers, rows with a value and an explanation, the selected
+/// row marked and highlighted, and the keys in the footer.
+fn draw_menu(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    subtitle: &str,
+    rows: &[MenuRow],
+    selected: usize,
+    footer: &str,
+    accent: Color,
+) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    f.render_widget(Clear, area);
+    f.render_widget(block, area);
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        subtitle.to_string(),
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(""));
+    // The row's own index among selects (headers do not count).
+    let mut selectable = 0usize;
+    for row in rows {
+        if row.label.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                row.value.clone(),
+                Style::default()
+                    .fg(accent)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            )));
+            continue;
+        }
+        let is_sel = selectable == selected;
+        selectable += 1;
+        let label_style = if is_sel {
+            Style::default()
+                .fg(Color::Black)
+                .bg(accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        let value_style = if is_sel {
+            Style::default().fg(Color::Black).bg(accent)
+        } else {
+            Style::default().fg(Color::LightGreen)
+        };
+        let detail_style = if is_sel {
+            Style::default().fg(Color::Rgb(30, 30, 30)).bg(accent)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                if is_sel { "▸ " } else { "  " },
+                Style::default().fg(accent),
+            ),
+            Span::styled(format!("{:<16}", row.label), label_style),
+            Span::styled(format!("{:<22}", row.value), value_style),
+            Span::styled(row.detail.clone(), detail_style),
+        ]));
+    }
+    let body = Rect {
+        height: inner.height.saturating_sub(2),
+        ..inner
     };
-    f.render_widget(Clear, box_area);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+    let foot = Rect {
+        y: inner.y + inner.height.saturating_sub(1),
+        height: 1,
+        ..inner
+    };
     f.render_widget(
-        Paragraph::new(all)
-            .wrap(Wrap { trim: false })
-            .block(Block::default().borders(Borders::ALL).title(" settings ")),
-        box_area,
+        Paragraph::new(Line::from(Span::styled(
+            footer.to_string(),
+            Style::default().fg(Color::Gray),
+        )))
+        .style(Style::default().bg(Color::Rgb(30, 30, 40))),
+        foot,
     );
 }
 
-/// A stable color per peer, from its id: the same contact keeps the same
-/// color across runs and across the list and the log.
-fn peer_color(id: &str) -> Color {
-    const PALETTE: [Color; 8] = [
-        Color::LightBlue,
-        Color::LightGreen,
-        Color::LightYellow,
-        Color::LightMagenta,
-        Color::LightCyan,
-        Color::Green,
-        Color::Yellow,
-        Color::Magenta,
+/// The settings screen (full screen): this account's settings, then the
+/// store-wide ones.
+fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
+    let settings = app.settings.lock().expect("settings lock");
+    let rows = vec![
+        MenuRow {
+            label: String::new(),
+            value: format!("This account ({})", app.active_account),
+            detail: String::new(),
+        },
+        MenuRow {
+            label: "canary".into(),
+            value: if settings.canary_checks {
+                "check (on)".into()
+            } else {
+                "ignored (off)".into()
+            },
+            detail: if settings.canary_checks {
+                "a late or missing canary is flagged: the home is dead or coerced".into()
+            } else {
+                "a coerced home will not be flagged; a disclosed seizure still is".into()
+            },
+        },
+        MenuRow {
+            label: "pair_history".into(),
+            value: settings.pair_history.label().into(),
+            detail: "history :pair accept sends to a new device".into(),
+        },
+        MenuRow {
+            label: String::new(),
+            value: "This store".into(),
+            detail: String::new(),
+        },
+        MenuRow {
+            label: "default account".into(),
+            value: if app.global_settings.default_account.is_empty() {
+                "main".into()
+            } else {
+                app.global_settings.default_account.clone()
+            },
+            detail: "which account a launch opens (:account switches this session only)".into(),
+        },
+        MenuRow {
+            label: "store".into(),
+            value: app.accounts_root.display().to_string(),
+            detail: "main is this directory; others are accounts/<name>".into(),
+        },
     ];
-    let sum: usize = id
-        .bytes()
-        .filter(|b| b.is_ascii_hexdigit())
-        .map(|b| (b as usize).wrapping_mul(31))
-        .sum();
-    PALETTE[sum % PALETTE.len()]
+    draw_menu(
+        f,
+        area,
+        "settings",
+        "j/k move, Enter changes a value or cycles it, Esc closes. Both files are saved on change.",
+        &rows,
+        app.settings_selected,
+        "Enter change  ·  j/k move  ·  Esc close",
+        Color::Cyan,
+    );
+}
+
+/// The account menu (full screen): every account under the store.
+fn draw_accounts(f: &mut Frame, app: &App, area: Rect) {
+    let names = crate::keys::account_names(app);
+    let mut rows = vec![MenuRow {
+        label: String::new(),
+        value: "Accounts".into(),
+        detail: String::new(),
+    }];
+    for n in &names {
+        let active = *n == app.active_account;
+        let default = *n == app.global_settings.default_account;
+        let mut tags = Vec::new();
+        if active {
+            tags.push("this session");
+        }
+        if default {
+            tags.push("default on launch");
+        }
+        rows.push(MenuRow {
+            label: n.clone(),
+            value: tags.join(", "),
+            detail: if *n == "main" {
+                app.accounts_root.display().to_string()
+            } else {
+                app.accounts_root
+                    .join("accounts")
+                    .join(n)
+                    .display()
+                    .to_string()
+            },
+        });
+    }
+    draw_menu(
+        f,
+        area,
+        "accounts",
+        "One account at a time in this terminal. Switching changes this session only: other terminals keep their own.",
+        &rows,
+        app.accounts_sel,
+        "Enter switch  ·  d launch default  ·  n new account  ·  Esc close",
+        Color::LightMagenta,
+    );
 }
 
 /// The `:view` preview, over the screen: an image painted by the
@@ -484,4 +622,25 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
             );
         }
     }
+}
+
+/// A stable color per peer, from its id: the same contact keeps the same
+/// color across runs and across the list and the log.
+fn peer_color(id: &str) -> Color {
+    const PALETTE: [Color; 8] = [
+        Color::LightBlue,
+        Color::LightGreen,
+        Color::LightYellow,
+        Color::LightMagenta,
+        Color::LightCyan,
+        Color::Green,
+        Color::Yellow,
+        Color::Magenta,
+    ];
+    let sum: usize = id
+        .bytes()
+        .filter(|b| b.is_ascii_hexdigit())
+        .map(|b| (b as usize).wrapping_mul(31))
+        .sum();
+    PALETTE[sum % PALETTE.len()]
 }
