@@ -198,7 +198,12 @@ fn recover_from_phrase(app: &mut App, phrase: &str) {
             match id {
                 Ok(id) if Some(id) == current => {
                     app.authority = Some(authority);
-                    app.set_status("root key in hand for this session: :publish can sign with it");
+                    // The phrase just entered is held for the session, as
+                    // :account new holds one, so :recovery can show it,
+                    // copy it (c) or save it encrypted (s). It is never
+                    // written anywhere by itself.
+                    app.held_phrase = Some(typed);
+                    app.set_status("root key in hand: :recovery shows the phrase (c copy, s save)");
                 }
                 Ok(_) => app.show_notice(
                     "that phrase is for another account: start it with --recover --store DIR",
@@ -1757,7 +1762,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                     app.mode = Mode::Recover;
                 }
                 (_, None) => app.show_notice(
-                    "your root key is in hand for this session already (it is never stored). :publish can sign with it; :recovery enter asks for it again.",
+                    "your root key is in hand for this session already (it is never stored), and the phrase itself is not held: :publish can sign with it, and :recovery enter asks for the phrase again.",
                 ),
             }
         }
