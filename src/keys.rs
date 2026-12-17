@@ -718,7 +718,18 @@ fn handle_paste(app: &mut App, key: KeyEvent) -> bool {
                 }
                 Err(e) => {
                     drop(c);
-                    app.show_notice(format!("first contact refused: {e}"));
+                    let text = e.to_string();
+                    // The commonest failure by far: the code is right but
+                    // its account never published a record at this home,
+                    // so the log has nothing to resolve. Say that, not
+                    // just the relay's not_found.
+                    if text.contains("not_found") || text.contains("not found") {
+                        app.show_notice(
+                            "that account has no published record at your home yet.\n\nThe account whose code you pasted must add a home and :publish first (and it must be the same home you use). :code on that device only builds the code locally; it does not publish it.",
+                        );
+                    } else {
+                        app.show_notice(format!("first contact refused: {e}"));
+                    }
                 }
             }
         }
