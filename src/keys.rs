@@ -131,10 +131,15 @@ fn switch_account(app: &mut App, name: &str) {
     }
     match stillpost_client::Client::open(stillpost_client::Config::new(&dir, "terminal")) {
         Ok(fresh) => {
+            // The account left behind keeps its root key for this
+            // session, and a return to it finds it again.
+            if let Some(held) = app.authority.take() {
+                app.authorities.insert(app.active_account.clone(), held);
+            }
             *app.client.lock().expect("client lock") = fresh;
             app.config.storage = dir;
             app.active_account = name.to_string();
-            app.authority = None;
+            app.authority = app.authorities.remove(name);
             app.open = None;
             app.selected = 0;
             app.logs.clear();
@@ -653,6 +658,11 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                     });
                 match made {
                     Ok((fresh, authority, phrase)) => {
+                        // The current account's root key stays for this
+                        // session, if it had one.
+                        if let Some(held) = app.authority.take() {
+                            app.authorities.insert(app.active_account.clone(), held);
+                        }
                         *app.client.lock().expect("client lock") = fresh;
                         app.config.storage = dir;
                         app.active_account = new_name.clone();

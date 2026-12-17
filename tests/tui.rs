@@ -567,5 +567,16 @@ async fn an_account_can_be_made_in_session() {
         // It is listed now, and the authority for this session is kept.
         assert!(keys::account_names(&a).contains(&"second".to_string()));
         assert!(a.authority.is_some());
+        // Switching away and back, in this process, keeps it: the phrase
+        // is asked for once per account per process, not per switch.
+        type_chars(&mut a, ":account main");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert!(a.authority.is_none(), "main never had a root key here");
+        type_chars(&mut a, ":account second");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert!(
+            a.authority.is_some(),
+            "the root key came back with the account"
+        );
     });
 }

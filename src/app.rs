@@ -63,6 +63,9 @@ pub struct App {
     /// Kept for the session: locator publishing and roster actions need
     /// the root key, which exists only while it is held.
     pub authority: Option<RootAuthority>,
+    /// Root keys this session took, per account, so switching back within
+    /// one process does not ask for the phrase again. Never written.
+    pub authorities: std::collections::BTreeMap<String, RootAuthority>,
     pub config: Config,
 
     pub mode: Mode,
@@ -139,6 +142,7 @@ impl App {
         App {
             client,
             authority,
+            authorities: std::collections::BTreeMap::new(),
             config,
             mode: Mode::List,
             pane: Pane::Contacts,
