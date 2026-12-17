@@ -32,6 +32,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.mode == Mode::Settings {
         draw_settings(f, app, f.area());
     }
+    if app.mode == Mode::Preview {
+        draw_preview(f, app, f.area());
+    }
     if let Some(notice) = app.notice.clone() {
         draw_notice(f, &notice, f.area());
     }
@@ -50,7 +53,7 @@ fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|(id, name)| {
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{name} "), Style::default().fg(Color::Blue)),
+                Span::styled(format!("{name} "), Style::default().fg(peer_color(id))),
                 Span::raw(id.get(..12).unwrap_or(id)),
             ]))
         })
@@ -154,6 +157,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Notice => "notice".into(),
         Mode::ConfirmHome => "home".into(),
         Mode::Settings => "settings".into(),
+        Mode::Preview => "preview".into(),
     };
     let status = if app.status.is_empty() {
         Span::raw("")
@@ -171,6 +175,18 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
+        // A spinner while a poll is out (busy_frames counts down).
+        Span::styled(
+            if app.busy_frames > 0 {
+                format!(
+                    "{} ",
+                    ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][app.busy_frames as usize % 8]
+                )
+            } else {
+                String::new()
+            },
+            Style::default().fg(Color::LightMagenta),
+        ),
         Span::styled(mode, Style::default().fg(Color::Cyan)),
         Span::raw(" | j/k move - Enter open - i write - r refresh - : help"),
         status,
@@ -312,4 +328,62 @@ fn draw_settings(f: &mut Frame, app: &mut App, area: Rect) {
             .block(Block::default().borders(Borders::ALL).title(" settings ")),
         box_area,
     );
+}
+
+/// A stable color per peer, from its id: the same contact keeps the same
+/// color across runs and across the list and the log.
+fn peer_color(id: &str) -> Color {
+    const PALETTE: [Color; 8] = [
+        Color::LightBlue,
+        Color::LightGreen,
+        Color::LightYellow,
+        Color::LightMagenta,
+        Color::LightCyan,
+        Color::Green,
+        Color::Yellow,
+        Color::Magenta,
+    ];
+    let sum: usize = id
+        .bytes()
+        .filter(|b| b.is_ascii_hexdigit())
+        .map(|b| (b as usize).wrapping_mul(31))
+        .sum();
+    PALETTE[sum % PALETTE.len()]
+}
+
+/// The `:view` preview, over the screen: an image painted by the
+/// terminal's protocol, or scrollable lines.
+fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
+    let Some(p) = &app.preview else {
+        return;
+    };
+    f.render_widget(Clear, area);
+    match p {
+        crate::preview::Preview::Image {
+            protocol,
+            area: size,
+        } => {
+            // Only the cells the protocol covers: a larger image is cut
+            // at the screen's edge rather than drawn past it.
+            let clipped = Rect {
+                width: size.width.min(area.width),
+                height: size.height.min(area.height),
+                ..area
+            };
+            f.render_widget(ratatui_image::Image::new(protocol), clipped);
+        }
+        crate::preview::Preview::Lines(lines) => {
+            let text = ratatui::text::Text::from(lines.clone());
+            f.render_widget(
+                Paragraph::new(text)
+                    .scroll((app.preview_scroll.min(u16::MAX as usize) as u16, 0))
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(format!(" {} ", app.preview_title)),
+                    ),
+                area,
+            );
+        }
+    }
 }

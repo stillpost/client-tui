@@ -50,6 +50,26 @@ pub fn handle(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         Mode::Notice => true,
         Mode::ConfirmHome => handle_confirm_home(app, key),
         Mode::Settings => handle_settings(app, key),
+        Mode::Preview => {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    app.preview = None;
+                    app.mode = Mode::List;
+                }
+                KeyCode::Char('j') | KeyCode::Down => app.preview_scroll += 1,
+                KeyCode::Char('k') | KeyCode::Up => {
+                    app.preview_scroll = app.preview_scroll.saturating_sub(1)
+                }
+                KeyCode::Char('d') | KeyCode::PageDown => app.preview_scroll += 10,
+                KeyCode::Char('u') | KeyCode::PageUp => {
+                    app.preview_scroll = app.preview_scroll.saturating_sub(10)
+                }
+                KeyCode::Char('g') | KeyCode::Home => app.preview_scroll = 0,
+                KeyCode::Char('G') | KeyCode::End => app.preview_scroll = usize::MAX / 2,
+                _ => {}
+            }
+            true
+        }
     }
 }
 
@@ -175,6 +195,7 @@ fn handle_browse(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool {
         KeyCode::Esc => app.back(),
         KeyCode::Char('r') => {
             wake.store(true, Ordering::Relaxed);
+            app.busy_frames = 12;
             app.set_status("refresh requested");
         }
         KeyCode::Char(':') => {
@@ -314,10 +335,84 @@ fn handle_command(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool 
             return run_command(app, &line, wake);
         }
         KeyCode::Backspace => app.input_backspace(),
+        KeyCode::Tab => complete(app),
         KeyCode::Char(c) => app.input_char(c),
         _ => {}
     }
     true
+}
+
+/// The commands `:` completes, with the subcommands of each.
+const COMPLETIONS: &[(&str, &[&str])] = &[
+    ("q", &[]),
+    ("quit", &[]),
+    ("exit", &[]),
+    ("add", &[]),
+    ("mycode", &[]),
+    ("publish", &[]),
+    ("settings", &["canary", "pair_history"]),
+    ("options", &[]),
+    ("opts", &[]),
+    ("canary", &["on", "off"]),
+    ("pair", &["accept"]),
+    ("homes", &[]),
+    ("home", &["add", "remove"]),
+    ("names", &[]),
+    ("lora", &[]),
+    ("file", &["write", "read", "first"]),
+    ("report", &[]),
+    ("revoke", &["lost", "compromised"]),
+    ("devices", &[]),
+    ("backup", &[]),
+    ("help", &[]),
+];
+
+/// TAB completion for the command line: the last word is completed
+/// against the command names, or, after a command, against its
+/// subcommands. One candidate replaces the word; several extend it to
+/// their common prefix, and the status line lists them.
+fn complete(app: &mut App) {
+    let line = app.input.clone();
+    let (head, word) = match line.rfind(char::is_whitespace) {
+        Some(i) => (&line[..=i], &line[i + 1..]),
+        None => ("", line.as_str()),
+    };
+    let first = head.split_whitespace().next().unwrap_or("");
+    let candidates: Vec<&str> = if head.trim().is_empty() {
+        COMPLETIONS
+            .iter()
+            .map(|(c, _)| *c)
+            .filter(|c| c.starts_with(word))
+            .collect()
+    } else {
+        COMPLETIONS
+            .iter()
+            .find(|(c, _)| *c == first)
+            .map(|(_, subs)| {
+                subs.iter()
+                    .copied()
+                    .filter(|c| c.starts_with(word))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    match candidates.len() {
+        0 => {}
+        1 => app.input = format!("{head}{}", candidates[0]),
+        _ => {
+            let prefix = candidates.iter().fold(candidates[0].to_string(), |acc, c| {
+                acc.chars()
+                    .zip(c.chars())
+                    .take_while(|(a, b)| a == b)
+                    .map(|(a, _)| a)
+                    .collect()
+            });
+            if prefix.len() > word.len() {
+                app.input = format!("{head}{prefix}");
+            }
+            app.set_status(candidates.join("  "));
+        }
+    }
 }
 
 fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
@@ -335,6 +430,28 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
             app.mode = Mode::Profile;
         }
         "publish" => publish(app),
+        "view" => {
+            // A file, previewed the way a file manager does: images inline
+            // with the terminal's graphics protocol, video and PDF as a
+            // rendered frame, Markdown styled, code highlighted.
+            let Some(path) = args.first() else {
+                app.show_notice(":view PATH");
+                return true;
+            };
+            let mut picker = app.picker.take();
+            let made = crate::preview::make(std::path::Path::new(path), &mut picker);
+            app.picker = picker;
+            match made {
+                Ok(p) => {
+                    app.preview = Some(p);
+                    app.preview_scroll = 0;
+                    app.preview_title = path.clone();
+                    app.mode = Mode::Preview;
+                    app.set_status(format!("{path}: j/k scrolls, Esc closes"));
+                }
+                Err(e) => app.show_notice(format!("view failed: {e}")),
+            }
+        }
         "settings" | "options" | "opts" => {
             if args.is_empty() {
                 app.settings_selected = 0;
@@ -792,7 +909,7 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         }
         "help" => {
             app.show_notice(
-                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off\n:add  :mycode  :names  :backup  :quit",
+                "j/k or arrows move, Enter opens, i composes, r refreshes\n:home add ADDRESS  :home remove ADDRESS  :homes  :publish\n:pair  :pair accept  :devices  :revoke ID [compromised]  :report\n:file write PATH TEXT  :file read PATH  :file first PATH CODE TEXT  :lora TEXT\n:settings  :canary on|off  :view PATH\n:add  :mycode  :names  :backup  :quit",
             );
         }
         "" => {}

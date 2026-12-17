@@ -44,6 +44,7 @@ struct Args {
     pair: Option<String>,
     lora: Option<String>,
     lora_duty: f64,
+    insecure_storage: bool,
 }
 
 fn parse_args() -> Option<Args> {
@@ -56,6 +57,7 @@ fn parse_args() -> Option<Args> {
         pair: None,
         lora: None,
         lora_duty: 1.0,
+        insecure_storage: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -74,6 +76,7 @@ fn parse_args() -> Option<Args> {
                     .unwrap_or_default()
             }
             "--lora" => args.lora = take("--lora"),
+            "--insecure-storage" => args.insecure_storage = true,
             "--lora-duty" => {
                 args.lora_duty = take("--lora-duty")
                     .and_then(|s| s.parse().ok())
@@ -115,6 +118,9 @@ fn print_help() {
                                  a LoRa link through an RNode on a serial port;\n\
                                  :lora TEXT sends on it (sessions only)\n\
            --lora-duty PERCENT   the region's duty-cycle limit (default 1)\n\
+           --insecure-storage    keep the device keys in the store file instead\n\
+                                 of the platform credential store (Keychain,\n\
+                                 Credential Manager, Secret Service)\n\
          \n\
          Keys: j/k or arrows move - Enter opens - i writes - r refreshes\n\
          now - Tab switches panes - Esc backs out - : commands (:help).\n\
@@ -132,6 +138,12 @@ fn main() {
     };
     let store = args.store.clone().unwrap_or_else(|| dirs_like_default());
     let mut config = Config::new(store, "terminal");
+    // The device key seeds go to the platform's credential store unless
+    // the user opts out (client keystore module): Keychain on macOS,
+    // Credential Manager on Windows, Secret Service on Linux.
+    if !args.insecure_storage {
+        config = config.with_secure_storage();
+    }
 
     let mut onboard_status: Option<String> = None;
     // Set up, recover, or open, in that order of precedence. A session
@@ -312,6 +324,11 @@ fn main() {
     );
 
     let mut terminal = init();
+    // The process title, in the terminal's tab or title bar.
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::terminal::SetTitle(format!("stillpost-tui: {}", config.device_name))
+    );
     let code = run(&mut terminal, &mut app, &rx, &wake);
     restore();
     if let Err(e) = app.client.lock().expect("client lock").save() {
@@ -337,6 +354,13 @@ fn run(
             app.dirty = false;
         }
         // A key, or the next poll batch, whichever comes first.
+        if app.busy_frames > 0 {
+            // The activity spinner: a frame every 200 ms while a poll
+            // is out, so the status line moves without redrawing when
+            // nothing happens.
+            app.busy_frames -= 1;
+            app.dirty = true;
+        }
         if event::poll(Duration::from_millis(200))? {
             if let Event::Key(key) = event::read()? {
                 if !keys::handle(app, key, wake) {
@@ -367,7 +391,7 @@ fn run(
                         app.log(&hex, false, &text);
                         app.dirty = true;
                     }
-                    poll::PollEvent::Quiet => {}
+                    poll::PollEvent::Quiet => app.busy_frames = 0,
                     poll::PollEvent::Failed(why) => {
                         app.set_status(why);
                         app.dirty = true;

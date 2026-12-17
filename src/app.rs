@@ -36,6 +36,8 @@ pub enum Mode {
     ConfirmHome,
     /// The settings overlay (`:settings`): j/k select, Enter cycles.
     Settings,
+    /// A file opened with `:view`, drawn over the screen.
+    Preview,
 }
 
 impl Mode {
@@ -90,11 +92,21 @@ pub struct App {
     pub settings_path: std::path::PathBuf,
     /// The selected row of the settings overlay.
     pub settings_selected: usize,
+    /// The file preview opened with `:view`, and what to call it.
+    pub preview: Option<crate::preview::Preview>,
+    pub preview_title: String,
+    /// How many lines the preview is scrolled down.
+    pub preview_scroll: usize,
+    /// The terminal's graphics protocol and font size, queried once.
+    pub picker: Option<ratatui_image::picker::Picker>,
     /// Line input for Compose / Command / Paste.
     pub input: String,
     /// Set when a redraw is needed (every key sets it; the poller sets
     /// it when mail arrives).
     pub dirty: bool,
+    /// Frames left of the activity spinner: set when a poll is asked for,
+    /// cleared by the poller's quiet answer.
+    pub busy_frames: u8,
 }
 
 impl App {
@@ -123,10 +135,15 @@ impl App {
             ))),
             settings_path,
             settings_selected: 0,
+            preview: None,
+            preview_title: String::new(),
+            preview_scroll: 0,
+            picker: None,
             hops: Vec::new(),
             lora: None,
             input: String::new(),
             dirty: true,
+            busy_frames: 0,
         }
     }
 

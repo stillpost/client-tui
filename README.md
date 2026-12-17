@@ -70,8 +70,16 @@ peer, `:publish` re-publish the locator, `:report` report the last
 message received in the open conversation to the account that sent it,
 `:devices` list this account's devices, `:revoke ID [compromised]`
 retire a device (or revoke it as compromised: a wipe request and a
-rekey of every contact), `:backup <password> <path>`, `:help`, `:quit`.
-`q` or Ctrl-C leaves.
+rekey of every contact), `:settings` (an overlay; `:canary on|off` is
+the shortcut for its canary check), `:view PATH` show an image file
+inline, `:backup <password> <path>`, `:help`, `:quit`. Tab completes a
+command. `q` or Ctrl-C leaves.
+
+The device keys live in the platform credential store (Keychain on
+macOS, Credential Manager on Windows, Secret Service on Linux), not in
+the store file; `--insecure-storage` keeps them in the file instead.
+The Secure Enclave is not used: it cannot hold Ed448, ML-DSA, X448 or
+ML-KEM keys. The recovery phrase is never stored anywhere.
 
 In the background the client keeps the account in order. It refills
 its one-time keys and rekeys sessions that are due. It vetoes changes

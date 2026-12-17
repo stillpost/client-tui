@@ -8,5 +8,6 @@ pub mod homes;
 pub mod keys;
 pub mod onboard;
 pub mod poll;
+pub mod preview;
 pub mod settings;
 pub mod ui;
