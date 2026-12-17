@@ -370,6 +370,39 @@ fn draw_profile(f: &mut Frame, app: &App, area: Rect) {
         )));
     }
     lines.push(Line::from(""));
+    // The local profile: kept on this device, published nowhere yet.
+    let who = if app.profile_name.is_empty() {
+        "(no name yet: :profile name TEXT)"
+    } else {
+        &app.profile_name
+    };
+    lines.push(Line::from(Span::styled(
+        format!("{pad}name   {who}"),
+        Style::default().fg(Color::LightGreen),
+    )));
+    if !app.profile_about.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("{pad}about  {}", app.profile_about),
+            Style::default().fg(Color::Gray),
+        )));
+    }
+    let (devices, homes) = {
+        let c = app.client.lock().expect("client lock");
+        (
+            c.my_locator_record()
+                .map(|r| r.roster.devices.len())
+                .unwrap_or(0),
+            c.homes().len(),
+        )
+    };
+    lines.push(Line::from(Span::styled(
+        format!(
+            "{pad}device {} · {devices} device(s) · {homes} home(s)",
+            app.config.device_name
+        ),
+        Style::default().fg(Color::DarkGray),
+    )));
+    lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         format!("{pad}A peer pastes the hex, or photographs the art with the Android client when it lands."),
         Style::default().fg(Color::DarkGray),

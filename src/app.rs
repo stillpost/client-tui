@@ -155,6 +155,10 @@ pub struct App {
     /// opened (rather than written).
     pub pending_path: Option<String>,
     pub pending_open: bool,
+    /// The local profile: a display name and a line about you. Published
+    /// nowhere yet (-00 has no profile content type; pinned for -01).
+    pub profile_name: String,
+    pub profile_about: String,
     /// Bumped when the account changes: poll results from before it are
     /// dropped, so an old account's failure never shows against the new one.
     pub generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -174,6 +178,7 @@ impl App {
         config: Config,
     ) -> Self {
         let settings_path = crate::settings::Settings::path(&config.storage);
+        let (profile_name, profile_about) = load_profile(&config.storage);
         App {
             client,
             authority,
@@ -219,6 +224,8 @@ impl App {
             pending_switch: None,
             pending_path: None,
             pending_open: false,
+            profile_name,
+            profile_about,
             generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             title_dirty: true,
         }
@@ -375,4 +382,15 @@ impl App {
             };
         }
     }
+}
+
+/// The local profile (name and about line) from the account's store.
+fn load_profile(storage: &std::path::Path) -> (String, String) {
+    let raw = std::fs::read_to_string(storage.join("tui-profile")).unwrap_or_default();
+    let field = |k: &str| {
+        raw.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k} ")).map(str::to_string))
+            .unwrap_or_default()
+    };
+    (field("name"), field("about"))
 }

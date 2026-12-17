@@ -287,6 +287,19 @@ fn handle_passphrase(app: &mut App, key: KeyEvent) -> bool {
     true
 }
 
+/// Saves the local profile beside the account (it is published
+/// nowhere yet: -00 has no profile content type).
+fn save_profile(app: &App) {
+    let path = app.config.storage.join("tui-profile");
+    let text = format!("name {}\nabout {}\n", app.profile_name, app.profile_about);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, text) {
+        let _ = e;
+    }
+}
+
 /// Puts text on the system clipboard through the platform tool.
 fn copy_to_clipboard(text: &str) -> Result<(), String> {
     use std::io::Write;
@@ -1101,6 +1114,25 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 return true;
             }
             switch_account(app, &name);
+        }
+        "profile" => {
+            // The profile view, and its local metadata. Publishing a
+            // profile needs a content type -00 does not define: pinned
+            // for -01.
+            match (args.first().map(String::as_str), args.len()) {
+                (None, _) => app.mode = Mode::Profile,
+                (Some("name"), n) if n > 1 => {
+                    app.profile_name = args[1..].join(" ");
+                    save_profile(app);
+                    app.set_status("profile name saved on this device");
+                }
+                (Some("about"), n) if n > 1 => {
+                    app.profile_about = args[1..].join(" ");
+                    save_profile(app);
+                    app.set_status("profile line saved on this device");
+                }
+                _ => app.show_notice(":profile  |  :profile name TEXT  |  :profile about TEXT"),
+            }
         }
         "settings" => {
             if args.is_empty() {

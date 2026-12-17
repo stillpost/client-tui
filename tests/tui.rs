@@ -571,3 +571,56 @@ async fn an_account_can_be_made_in_session() {
         assert!(a.authority.is_some(), "second's root key came back too");
     });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phrase_saves_encrypted_and_opens_again() {
+    let url = relay().await;
+    tokio::task::block_in_place(|| {
+        let (mut a, base) = account("phrase-file", &url, [0x44; 32]);
+        // A phrase held for the session, as :account new leaves it.
+        let phrase = "one two three four five six seven eight nine ten eleven twelve \
+                      thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty \
+                      twentyone twentytwo twentythree twentyfour";
+        a.held_phrase = Some(phrase.into());
+        type_chars(&mut a, ":recovery");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Phrase);
+        // s starts the save, with the path typed after it.
+        keys::handle(&mut a, key(KeyCode::Char('s')), &wake());
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Command);
+        let path = base.join("phrase.enc");
+        type_chars(&mut a, &format!("{}", path.display()));
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Passphrase);
+        type_chars(&mut a, "correct horse");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert!(path.exists());
+        // The file is encrypted: the phrase is not in it.
+        let raw = std::fs::read(&path).unwrap();
+        assert!(
+            !raw.windows(5).any(|w| w == b"seven"),
+            "the phrase is sealed"
+        );
+        // Open it again with the same passphrase (the view closes first:
+        // its keys would eat the command).
+        keys::handle(&mut a, key(KeyCode::Esc), &wake());
+        a.held_phrase = None;
+        type_chars(&mut a, &format!(":recovery open {}", path.display()));
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Passphrase);
+        type_chars(&mut a, "correct horse");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Phrase);
+        assert_eq!(a.held_phrase.as_deref(), Some(phrase));
+        keys::handle(&mut a, key(KeyCode::Esc), &wake());
+        // A wrong passphrase opens nothing.
+        a.held_phrase = None;
+        type_chars(&mut a, &format!(":recovery open {}", path.display()));
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        type_chars(&mut a, "wrong");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert!(a.held_phrase.is_none());
+        // The failure is shown, not swallowed.
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Notice);
+    });
+}
