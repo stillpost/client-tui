@@ -367,9 +367,16 @@ fn handle_command(app: &mut App, key: KeyEvent, wake: &Arc<AtomicBool>) -> bool 
             app.mode = Mode::List;
             return run_command(app, &line, wake);
         }
-        KeyCode::Backspace => app.input_backspace(),
+        KeyCode::Backspace => {
+            app.input_backspace();
+            refresh_suggestions(app);
+        }
         KeyCode::Tab => complete(app),
-        KeyCode::Char(c) => app.input_char(c),
+        KeyCode::Up | KeyCode::Down => cycle_suggestion(app, key.code == KeyCode::Down),
+        KeyCode::Char(c) => {
+            app.input_char(c);
+            refresh_suggestions(app);
+        }
         _ => {}
     }
     true
@@ -400,40 +407,56 @@ const COMPLETIONS: &[(&str, &[&str])] = &[
     ("help", &[]),
 ];
 
-/// TAB completion for the command line: the last word is completed
-/// against the command names, or, after a command, against its
-/// subcommands. One candidate replaces the word; several extend it to
-/// their common prefix, and the status line lists them.
-fn complete(app: &mut App) {
-    let line = app.input.clone();
+/// The candidates for the last word of the command line: command
+/// names at the start, subcommands after a command, accounts after
+/// `:account`. Returns (head, word, candidates).
+fn candidates(line: &str) -> (String, String, Vec<String>) {
     let (head, word) = match line.rfind(char::is_whitespace) {
-        Some(i) => (&line[..=i], &line[i + 1..]),
-        None => ("", line.as_str()),
+        Some(i) => (line[..=i].to_string(), line[i + 1..].to_string()),
+        None => (String::new(), line.to_string()),
     };
-    let first = head.split_whitespace().next().unwrap_or("");
-    let candidates: Vec<&str> = if head.trim().is_empty() {
-        COMPLETIONS
+    let mut words = head.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let second_seen = words.next().is_some();
+    let out: Vec<String> = match COMPLETIONS.iter().find(|(c, _)| *c == first) {
+        None if first.is_empty() => COMPLETIONS
             .iter()
-            .map(|(c, _)| *c)
-            .filter(|c| c.starts_with(word))
-            .collect()
-    } else {
-        COMPLETIONS
+            .map(|(c, _)| c.to_string())
+            .filter(|c| c.starts_with(&word))
+            .collect(),
+        None => Vec::new(),
+        Some((_, subs)) if first == "account" && second_seen => Vec::new(),
+        Some((_, subs)) => subs
             .iter()
-            .find(|(c, _)| *c == first)
-            .map(|(_, subs)| {
-                subs.iter()
-                    .copied()
-                    .filter(|c| c.starts_with(word))
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map(|c| c.to_string())
+            .filter(|c| c.starts_with(&word))
+            .collect(),
     };
-    match candidates.len() {
+    (head, word, out)
+}
+
+/// Recomputes the suggestion list after an edit (the live menu under
+/// the command line).
+fn refresh_suggestions(app: &mut App) {
+    let mut list = candidates(&app.input).2;
+    // `:account <word>` completes the accounts themselves.
+    if app.input.starts_with("account ") && !app.input.trim_end().contains(' ') {
+        list = account_names(app);
+    }
+    app.suggestions = list;
+    app.suggestion_sel = 0;
+}
+
+/// TAB completion: one candidate replaces the word, several extend it
+/// to their common prefix and all are listed.
+fn complete(app: &mut App) {
+    refresh_suggestions(app);
+    let (head, word, list) = candidates(&app.input);
+    match list.len() {
         0 => {}
-        1 => app.input = format!("{head}{}", candidates[0]),
+        1 => app.input = format!("{head}{}", list[0]),
         _ => {
-            let prefix = candidates.iter().fold(candidates[0].to_string(), |acc, c| {
+            let prefix = list.iter().fold(list[0].clone(), |acc, c| {
                 acc.chars()
                     .zip(c.chars())
                     .take_while(|(a, b)| a == b)
@@ -443,9 +466,31 @@ fn complete(app: &mut App) {
             if prefix.len() > word.len() {
                 app.input = format!("{head}{prefix}");
             }
-            app.set_status(candidates.join("  "));
+            app.set_status(list.join("  "));
         }
     }
+}
+
+/// Up/Down: move through the suggestions, putting the selected one in
+/// the line (a menu without leaving the command line).
+fn cycle_suggestion(app: &mut App, down: bool) {
+    if app.suggestions.is_empty() {
+        refresh_suggestions(app);
+    }
+    let n = app.suggestions.len();
+    if n == 0 {
+        return;
+    }
+    app.suggestion_sel = if down {
+        (app.suggestion_sel + 1) % n
+    } else {
+        (app.suggestion_sel + n - 1) % n
+    };
+    let head = match app.input.rfind(char::is_whitespace) {
+        Some(i) => app.input[..=i].to_string(),
+        None => String::new(),
+    };
+    app.input = format!("{head}{}", app.suggestions[app.suggestion_sel]);
 }
 
 fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
@@ -517,14 +562,56 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
         "account" | "switch" => {
             // Session-only by design: nothing is written, so another
             // terminal on the same store stays where it was.
-            let Some(name) = args.first() else {
-                app.show_notice(":account NAME  (:accounts lists them)");
+            let Some(name) = args.first().cloned() else {
+                app.show_notice(":account NAME  |  :account new NAME  (:accounts lists them)");
                 return true;
             };
+            if name == "new" {
+                // A new account beside the others. Its phrase is shown
+                // once, here, and stored nowhere (devices draft: a client
+                // MUST NOT store it, screenshot it, or copy it).
+                let Some(new_name) = args.get(1).cloned() else {
+                    app.show_notice(":account new NAME");
+                    return true;
+                };
+                let dir = app.accounts_root.join("accounts").join(&new_name);
+                if dir.join("client.json").exists() {
+                    app.show_notice(format!(
+                        "account {new_name} exists: :account {new_name} opens it"
+                    ));
+                    return true;
+                }
+                let made =
+                    stillpost_client::RootAuthority::generate().and_then(|(authority, phrase)| {
+                        stillpost_client::Client::join(
+                            stillpost_client::Config::new(&dir, "terminal"),
+                            &authority,
+                        )
+                        .map(|c| (c, authority, phrase))
+                    });
+                match made {
+                    Ok((fresh, authority, phrase)) => {
+                        *app.client.lock().expect("client lock") = fresh;
+                        app.config.storage = dir;
+                        app.active_account = new_name.clone();
+                        app.authority = Some(authority);
+                        app.open = None;
+                        app.selected = 0;
+                        app.logs.clear();
+                        app.peers_cache.clear();
+                        app.mode = Mode::List;
+                        app.show_notice(format!(
+                            "ACCOUNT {new_name} MADE\n\nRecovery phrase (shown once, stored nowhere):\n{phrase}\n\nThis phrase is your account: the only way back if you lose every device, and anyone who has it can take the account over. Write it on paper now. This client does not store, copy or send it, and will not show it again."
+                        ));
+                    }
+                    Err(e) => app.show_notice(format!("could not make {new_name}: {e}")),
+                }
+                return true;
+            }
             let dir = if name == "main" {
                 app.accounts_root.clone()
             } else {
-                app.accounts_root.join("accounts").join(name)
+                app.accounts_root.join("accounts").join(&name)
             };
             if !dir.join("client.json").exists() {
                 app.show_notice(format!(

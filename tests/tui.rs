@@ -526,3 +526,47 @@ async fn an_account_switch_is_session_only() {
         assert!(notice.contains("onboarding"), "{notice}");
     });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_can_be_made_in_session() {
+    let url = relay().await;
+    tokio::task::block_in_place(|| {
+        let (mut a, root) = account("maker", &url, [0x33; 32]);
+        a.accounts_root = root.join("store");
+        a.global_path = stillpost_tui::settings::GlobalSettings::path(&a.accounts_root);
+        let before = a.client.lock().unwrap().account_id().unwrap();
+        type_chars(&mut a, ":account new second");
+        keys::handle(&mut a, key(KeyCode::Enter), &wake());
+        assert_eq!(a.active_account, "second");
+        let after = a.client.lock().unwrap().account_id().unwrap();
+        assert_ne!(before, after);
+        // The phrase was shown once, and is stored nowhere in the store.
+        let notice = a.notice.clone().unwrap();
+        assert!(notice.contains("Recovery phrase"), "{notice}");
+        let words: Vec<&str> = notice
+            .lines()
+            .find(|l| l.split_whitespace().count() >= 12)
+            .map(|l| l.split_whitespace().collect())
+            .unwrap_or_default();
+        assert!(words.len() >= 12, "a phrase was shown: {notice}");
+        let mut all = String::new();
+        for e in std::fs::read_dir(a.accounts_root.join("accounts").join("second"))
+            .unwrap()
+            .flatten()
+        {
+            all.push_str(&std::fs::read_to_string(e.path()).unwrap_or_default());
+        }
+        let phrase_line = notice
+            .lines()
+            .find(|l| l.split_whitespace().count() >= 12)
+            .unwrap()
+            .trim();
+        assert!(
+            !all.contains(phrase_line),
+            "the whole phrase is stored, not just a word of it"
+        );
+        // It is listed now, and the authority for this session is kept.
+        assert!(keys::account_names(&a).contains(&"second".to_string()));
+        assert!(a.authority.is_some());
+    });
+}

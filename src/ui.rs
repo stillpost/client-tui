@@ -24,7 +24,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     draw_main(f, app, chunks[0]);
     draw_status(f, app, chunks[1]);
-    draw_input(f, app, chunks[2]);
+    if app.mode == Mode::Command {
+        // Spotlight-style: the menu is an overlay in the middle, not a
+        // line at the bottom, and the input area stays empty.
+        draw_command_palette(f, app, f.area());
+    } else {
+        draw_input(f, app, chunks[2]);
+    }
 
     if app.mode == Mode::Profile {
         draw_profile(f, app, f.area());
@@ -194,15 +200,95 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(line), area);
 }
 
+/// The `:` palette: a centered box with the line being typed and the
+/// matching commands under it, the matched prefix colored and the
+/// selected entry marked (Up/Down move the selection).
+fn draw_command_palette(f: &mut Frame, app: &App, area: Rect) {
+    let shown = app.suggestions.len().min(8) as u16;
+    let height = 3 + if shown > 0 { shown + 1 } else { 0 };
+    let width = area.width.saturating_sub(4).min(72);
+    let box_area = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 3,
+        width,
+        height: height.min(area.height),
+    };
+    f.render_widget(Clear, box_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Magenta))
+        .title(Span::styled(
+            " command ",
+            Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(box_area);
+    f.render_widget(block, box_area);
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            ": ",
+            Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(app.input.clone(), Style::default().fg(Color::White)),
+        Span::styled("█", Style::default().fg(Color::LightMagenta)),
+    ])];
+    if !app.suggestions.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "─".repeat(inner.width as usize),
+            Style::default().fg(Color::DarkGray),
+        )));
+        let word_len = app
+            .input
+            .split_whitespace()
+            .last()
+            .map(|w| w.len())
+            .unwrap_or(0);
+        for (i, cmd) in app.suggestions.iter().enumerate().take(8) {
+            let selected = i == app.suggestion_sel;
+            let matched = cmd.len().min(word_len);
+            let mut spans = vec![Span::styled(
+                if selected { "▸ " } else { "  " },
+                Style::default().fg(Color::LightMagenta),
+            )];
+            // The part the typed word matches, then the rest: colored
+            // differently, so the completion is readable at a glance.
+            spans.push(Span::styled(
+                cmd[..matched].to_string(),
+                Style::default()
+                    .fg(if selected {
+                        Color::LightGreen
+                    } else {
+                        Color::LightCyan
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(
+                cmd[matched..].to_string(),
+                Style::default().fg(Color::Gray),
+            ));
+            let mut line = Line::from(spans);
+            if selected {
+                line = line.style(Style::default().bg(Color::Rgb(40, 40, 60)));
+            }
+            lines.push(line);
+        }
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_input(f: &mut Frame, app: &App, area: Rect) {
     let (label, body) = match app.mode {
         Mode::Compose => ("write", app.input.clone()),
-        Mode::Command => (":", app.input.clone()),
         Mode::Paste => ("paste code", app.input.clone()),
         _ => return,
     };
+    let text = format!("{label} {body}");
     let box_area = centered(area, 80, 100);
-    let para = Paragraph::new(format!("{label} {body}")).block(
+    let para = Paragraph::new(text).block(
         Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::Magenta)),

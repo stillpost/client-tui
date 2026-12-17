@@ -115,6 +115,10 @@ pub struct App {
     /// Set when a redraw is needed (every key sets it; the poller sets
     /// it when mail arrives).
     pub dirty: bool,
+    /// The command names (or subcommands) the current `:` word may
+    /// become, and the one selected with the arrow keys.
+    pub suggestions: Vec<String>,
+    pub suggestion_sel: usize,
     /// Frames left of the activity spinner: set when a poll is asked for,
     /// cleared by the poller's quiet answer.
     pub busy_frames: u8,
@@ -160,6 +164,8 @@ impl App {
             input: String::new(),
             dirty: true,
             busy_frames: 0,
+            suggestions: Vec::new(),
+            suggestion_sel: 0,
         }
     }
 
