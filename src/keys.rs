@@ -1184,7 +1184,8 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                     return true;
                 }
                 let handoff = handoff_of(app);
-                match crate::update::hand_off(&path, &handoff) {
+                let args = restart_args(app);
+                match crate::update::hand_off(&path, &handoff, &args) {
                     // The child owns the terminal now: no restore, no save.
                     Ok(()) => std::process::exit(0),
                     Err(e) => {
@@ -1269,7 +1270,8 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                 return true;
             }
             let handoff = handoff_of(app);
-            match crate::update::hand_off(&bin_path, &handoff) {
+            let args = restart_args(app);
+            match crate::update::hand_off(&bin_path, &handoff, &args) {
                 // The child owns the terminal now: no restore, no save.
                 Ok(()) => std::process::exit(0),
                 Err(e) => {
@@ -1988,6 +1990,22 @@ fn session_of(app: &App) -> crate::update::SessionFile {
             })
             .collect(),
     }
+}
+
+/// How to start the new process as this one: the same store and account
+/// (and the storage choice, so a session started with --insecure-storage
+/// stays that way).
+fn restart_args(app: &App) -> Vec<String> {
+    let mut args = vec![
+        "--store".to_string(),
+        app.accounts_root.display().to_string(),
+        "--account".to_string(),
+        app.active_account.clone(),
+    ];
+    if !app.config.secure_storage {
+        args.push("--insecure-storage".into());
+    }
+    args
 }
 
 /// The secrets, for the pipe: the root key and, if held, the phrase.

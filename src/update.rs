@@ -323,7 +323,7 @@ pub fn signal_ready() {
 /// ready pipe, waits for the child's ready byte, and reports whether it
 /// came. On success the caller quits (the child owns the terminal).
 #[cfg(unix)]
-pub fn hand_off(binary: &Path, handoff: &Handoff) -> Result<(), String> {
+pub fn hand_off(binary: &Path, handoff: &Handoff, args: &[String]) -> Result<(), String> {
     use std::os::fd::IntoRawFd;
     use std::os::unix::process::CommandExt;
 
@@ -334,6 +334,9 @@ pub fn hand_off(binary: &Path, handoff: &Handoff) -> Result<(), String> {
     let read_fd = reader.into_raw_fd();
     let ready_fd = ready_w.into_raw_fd();
     let mut cmd = std::process::Command::new(binary);
+    // The same store and account: the child must reopen the one this
+    // session has, not the defaults.
+    cmd.args(args);
     cmd.env("PAMP_HANDOFF_FD", "3")
         .env("PAMP_HANDOFF_READY_FD", "4");
     unsafe {
@@ -369,7 +372,7 @@ pub fn hand_off(binary: &Path, handoff: &Handoff) -> Result<(), String> {
 
 /// The parent's side on a platform without fd passing: nothing is applied.
 #[cfg(not(unix))]
-pub fn hand_off(_binary: &Path, _handoff: &Handoff) -> Result<(), String> {
+pub fn hand_off(_binary: &Path, _handoff: &Handoff, _args: &[String]) -> Result<(), String> {
     Err(e(
         "updating in place needs a unix fd handoff; restart by hand",
     ))
@@ -521,6 +524,35 @@ mod tests {
         // Taken once: it is for the next start only.
         assert_eq!(SessionFile::take(&dir), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hand_off_passes_the_secrets_and_the_args_and_waits_for_ready() {
+        // A scripted child instead of the TUI: it reads fd 3 into a file,
+        // proves it got the arguments, and writes the ready byte on fd 4.
+        let out = std::env::temp_dir().join(format!("stillpost-handed-{}", std::process::id()));
+        let h = Handoff {
+            root_seed: Some(vec![5u8; 153]),
+            phrase_entropy: Some([6u8; 32]),
+        };
+        let script = format!(
+            "test \"$1\" = marker && cat <&3 > {}; printf '\\1' >&4",
+            out.display()
+        );
+        let args = vec![
+            "-c".to_string(),
+            script,
+            "sh".to_string(),
+            "marker".to_string(),
+        ];
+        hand_off(std::path::Path::new("sh"), &h, &args).expect("the child starts and signals");
+        let got = std::fs::read(&out).unwrap();
+        assert_eq!(Handoff::decode(&got), Some(h.clone()));
+        let _ = std::fs::remove_file(out);
+        // A child that never signals is an error, not a hang forever.
+        let args = vec!["-c".to_string(), "exit 0".to_string()];
+        assert!(hand_off(std::path::Path::new("sh"), &h, &args).is_err());
     }
 
     #[cfg(unix)]
