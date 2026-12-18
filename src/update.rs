@@ -146,7 +146,9 @@ pub fn cosign_verify(artifact: &Path, bundle: &Path) -> std::process::Command {
         .arg("--bundle")
         .arg(bundle)
         .arg("--certificate-identity-regexp")
-        .arg(format!("^{}.*$", CERT_IDENTITY.replace('.', "\\\\.")))
+        // The dots are regex metacharacters: escape each as \. (a raw
+        // string, so the regex sees one backslash, not two).
+        .arg(format!("^{}.*$", CERT_IDENTITY.replace('.', r"\.")))
         .arg("--certificate-oidc-issuer")
         .arg(OIDC_ISSUER)
         .arg(artifact);
@@ -408,6 +410,36 @@ pub fn download(url: &str, dest: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cosign_identity_regexp_matches_the_real_subject() {
+        // What a release certificate carries (v0.19.0's, from cosign):
+        let subject = "https://github.com/stillpost/client-tui/.github/workflows/release.yml@refs/tags/v0.19.0";
+        let pattern = format!("^{}.*$", CERT_IDENTITY.replace('.', r"\."));
+        assert_eq!(
+            pattern,
+            r"^https://github\.com/stillpost/client-tui/\.github/workflows/release\.yml@refs/tags/.*$"
+        );
+        assert!(regex_like_match(&pattern, subject));
+        // A dot is literal: another character in its place must not match.
+        assert!(!regex_like_match(
+            &pattern,
+            &subject.replace("github.com", "githubXcom")
+        ));
+        assert!(!regex_like_match(
+            &pattern,
+            &subject.replace("stillpost", "evilpost")
+        ));
+    }
+
+    /// The pattern's literal part, for the test (the real matching is cosign's).
+    fn regex_like_match(pattern: &str, subject: &str) -> bool {
+        let literal = pattern
+            .trim_start_matches('^')
+            .trim_end_matches(".*$")
+            .replace(r"\.", ".");
+        subject.starts_with(&literal)
+    }
 
     #[test]
     fn versions_compare() {
