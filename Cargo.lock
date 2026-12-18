@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "stillpost-tui"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",

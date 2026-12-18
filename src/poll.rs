@@ -206,6 +206,13 @@ pub fn upkeep_once(client: &Arc<Mutex<Client>>, relay: &str) -> Vec<PollEvent> {
     match c.check_own_record(None, &t) {
         Ok(Some(line)) => out.push(PollEvent::Notice(line)),
         Ok(None) => {}
+        // No record at that home yet is the normal state of a fresh
+        // account, not a failure to report every few minutes.
+        Err(e)
+            if {
+                let text = e.to_string();
+                text.contains("not_found") || text.contains("not found")
+            } => {}
         Err(e) => out.push(PollEvent::Failed(format!("own record: {e}"))),
     }
     let _ = c.gossip_heads(&t);
