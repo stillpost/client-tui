@@ -316,3 +316,38 @@ async fn case5_both_must_recover() {
         cleanup(&[ab, bb]);
     });
 }
+
+// A staged record (a device-signed change in its veto window) must not
+// block a publish from an older process: the home counts its version.
+#[tokio::test(flavor = "multi_thread")]
+async fn publishing_counts_a_staged_record() {
+    use stillpost_client::transport::Transport;
+    let url = relay().await;
+    tokio::task::block_in_place(|| {
+        let (mut a, base, _) = fresh("stage-a", &url, true, 0x6a);
+        // A second process of the same account, holding the older record.
+        let b = reopen(&base, "stage-a");
+        // The first stages a change: one more home, device-signed.
+        {
+            let mut c = a.client.lock().unwrap();
+            let rec = c.my_locator_record().unwrap();
+            let mut extra = rec.homes[0].clone();
+            extra.home_id = [0x99; 32];
+            extra.url = "https://other.example".into();
+            let staged = c
+                .locator_by_device(rec.version + 1, vec![rec.homes[0].clone(), extra])
+                .unwrap();
+            assert!(staged.effective_time.is_some(), "the change is staged");
+            c.publish_locator(&HttpTransport::new(&url)).unwrap();
+        }
+        // The older process publishes: it must read the staged version.
+        let mut c = b.client.lock().unwrap();
+        let r = stillpost_tui::homes::publish(&mut c, None);
+        assert!(
+            r.is_ok(),
+            "a staged record must not block publishing: {r:?}"
+        );
+        drop(c);
+        cleanup(&[base]);
+    });
+}

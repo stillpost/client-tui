@@ -269,9 +269,9 @@ dependencies = [
 
 [[package]]
 name = "async-io"
-version = "2.6.0"
+version = "2.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "456b8a8feb6f42d237746d4b3e9a178494627745c3c56c6ea55d92ba50d026fc"
+checksum = "a2e652d45e3db18e801f4895dee115f87caeffee0b3b991606756c2c8a950087"
 dependencies = [
  "autocfg",
  "cfg-if",
@@ -282,7 +282,7 @@ dependencies = [
  "polling",
  "rustix 1.1.6",
  "slab",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4070,9 +4070,9 @@ checksum = "b24c53780d6f1bbccadbd3aa40eb09d866d32654d258e95df32e24cd8f48fdb0"
 
 [[package]]
 name = "stillpost-client"
-version = "0.31.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bcf83a9c8caa390d8df5cc8fb8b3a3bdef90e735dd06866c8b5bdd776bd441b"
+checksum = "680320bd5fea3b5ff031e9f5bf5f272e4a169612df98edb9f4acb8b1686e3c04"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -4102,8 +4102,8 @@ dependencies = [
 
 [[package]]
 name = "stillpost-relay"
-version = "0.9.13"
-source = "git+https://github.com/stillpost/relay#3b793fdad467ea12dc4373bbd96c4297ec72624f"
+version = "0.9.14"
+source = "git+https://github.com/stillpost/relay#7ba6995937f975f040561bba6a939af6d8b0a8a2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "stillpost-tui"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
