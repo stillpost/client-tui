@@ -1119,9 +1119,12 @@ fn run_command(app: &mut App, line: &str, _wake: &Arc<AtomicBool>) -> bool {
                         app.generation
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         app.title_dirty = true;
-                        app.held_phrase = Some(phrase.clone());
-                        app.show_notice(format!(
-                            "ACCOUNT {new_name} MADE\n\nRecovery phrase (shown once, stored nowhere):\n{phrase}\n\nThis phrase is your account: the only way back if you lose every device, and anyone who has it can take the account over. Write it on paper now. This client does not store, copy or send it, and will not show it again."
+                        app.held_phrase = Some(phrase);
+                        // The proper view: 4 words a row, numbered, with c
+                        // (copy) and s (save encrypted) - and the warning.
+                        app.mode = Mode::Phrase;
+                        app.set_status(format!(
+                            "ACCOUNT {new_name} MADE · c copy · s save encrypted · Esc closes"
                         ));
                     }
                     Err(e) => app.show_notice(format!("could not make {new_name}: {e}")),

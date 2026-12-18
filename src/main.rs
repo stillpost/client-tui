@@ -426,9 +426,28 @@ fn main() {
     let _ = code;
 }
 
+/// The store's default place: the platform data directory
+/// (`$XDG_DATA_HOME/stillpost`, or `~/.local/share/stillpost`; `%APPDATA%`
+/// on Windows). A store from when the default was `~/.stillpost-tui` is
+/// still used when the new one does not exist, so nothing is lost or
+/// silently abandoned; `--store` overrides either.
 fn dirs_like_default() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    format!("{home}/.stillpost-tui")
+    let legacy = format!("{home}/.stillpost-tui");
+    let fresh = if cfg!(target_os = "windows") {
+        match std::env::var("APPDATA") {
+            Ok(a) => format!("{a}/stillpost"),
+            Err(_) => legacy.clone(),
+        }
+    } else {
+        let data =
+            std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+        format!("{data}/stillpost")
+    };
+    if !std::path::Path::new(&fresh).exists() && std::path::Path::new(&legacy).exists() {
+        return legacy;
+    }
+    fresh
 }
 
 /// The terminal title: the account when the store has several, else

@@ -533,15 +533,11 @@ async fn an_account_can_be_made_in_session() {
         assert_eq!(a.active_account, "second");
         let after = a.client.lock().unwrap().account_id().unwrap();
         assert_ne!(before, after);
-        // The phrase was shown once, and is stored nowhere in the store.
-        let notice = a.notice.clone().unwrap();
-        assert!(notice.contains("Recovery phrase"), "{notice}");
-        let words: Vec<&str> = notice
-            .lines()
-            .find(|l| l.split_whitespace().count() >= 12)
-            .map(|l| l.split_whitespace().collect())
-            .unwrap_or_default();
-        assert!(words.len() >= 12, "a phrase was shown: {notice}");
+        // The phrase is held in the session, shown in the phrase view
+        // (not a wrapped notice), and stored nowhere in the store.
+        assert_eq!(a.mode, stillpost_tui::app::Mode::Phrase);
+        let phrase_line = a.held_phrase.clone().unwrap();
+        assert_eq!(phrase_line.split_whitespace().count(), 24);
         let mut all = String::new();
         for e in std::fs::read_dir(a.accounts_root.join("accounts").join("second"))
             .unwrap()
@@ -549,13 +545,8 @@ async fn an_account_can_be_made_in_session() {
         {
             all.push_str(&std::fs::read_to_string(e.path()).unwrap_or_default());
         }
-        let phrase_line = notice
-            .lines()
-            .find(|l| l.split_whitespace().count() >= 12)
-            .unwrap()
-            .trim();
         assert!(
-            !all.contains(phrase_line),
+            !all.contains(phrase_line.trim()),
             "the whole phrase is stored, not just a word of it"
         );
         // It is listed now, and the authority for this session is kept.
