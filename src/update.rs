@@ -341,15 +341,35 @@ pub fn hand_off(binary: &Path, handoff: &Handoff, args: &[String]) -> Result<(),
         .env("PAMP_HANDOFF_READY_FD", "4");
     unsafe {
         cmd.pre_exec(move || {
-            if libc::dup2(read_fd, 3) < 0 || libc::dup2(ready_fd, 4) < 0 {
+            // Move both ends out of the way first: if either already sits
+            // at 3 or 4, the two dup2s would clobber each other.
+            let r = libc::fcntl(read_fd, libc::F_DUPFD, 10);
+            let w = libc::fcntl(ready_fd, libc::F_DUPFD, 10);
+            if r < 0 || w < 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            libc::close(read_fd);
-            libc::close(ready_fd);
+            if libc::dup2(r, 3) < 0 || libc::dup2(w, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(r);
+            libc::close(w);
+            // The originals: never the fds we just placed.
+            if read_fd != 3 && read_fd != 4 {
+                libc::close(read_fd);
+            }
+            if ready_fd != 3 && ready_fd != 4 {
+                libc::close(ready_fd);
+            }
             Ok(())
         });
     }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // The child has its own copies (duped to 3 and 4); the parent's must
+    // close, or the ready read below never sees EOF and just times out.
+    unsafe {
+        libc::close(read_fd);
+        libc::close(ready_fd);
+    }
     // The secrets go over the pipe, then it closes: the child sees EOF.
     let mut raw = handoff.encode();
     writer.write_all(&raw).map_err(|e| e.to_string())?;

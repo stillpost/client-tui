@@ -900,8 +900,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "recovery",
-        subs: &[],
-        about: "your recovery phrase, or how to recover",
+        subs: &["save", "open", "enter", "copy"],
+        about: "your phrase: show, copy, save encrypted, open, or enter it",
     },
     Command {
         name: "backup",
