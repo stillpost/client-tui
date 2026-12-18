@@ -601,9 +601,9 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
-version = "0.12.2"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
+checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
 dependencies = [
  "hybrid-array",
 ]
@@ -756,9 +756,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.14.0"
+version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
+checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -800,7 +800,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
- "block-buffer 0.12.2",
+ "block-buffer 0.12.3",
  "crypto-common 0.2.2",
  "inout 0.2.6",
 ]
@@ -1226,7 +1226,7 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.2",
+ "block-buffer 0.12.3",
  "const-oid 0.10.3",
  "crypto-common 0.2.2",
  "ctutils",
@@ -4070,9 +4070,9 @@ checksum = "b24c53780d6f1bbccadbd3aa40eb09d866d32654d258e95df32e24cd8f48fdb0"
 
 [[package]]
 name = "stillpost-client"
-version = "0.29.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3102873a11f487df4c94eac2dc7a0d63afaccfc47b3c5064129aff9f70d127f4"
+checksum = "2bcf83a9c8caa390d8df5cc8fb8b3a3bdef90e735dd06866c8b5bdd776bd441b"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -4102,8 +4102,8 @@ dependencies = [
 
 [[package]]
 name = "stillpost-relay"
-version = "0.9.11"
-source = "git+https://github.com/stillpost/relay#fefd081d83be08280cbfc72f839e33ffc501d32d"
+version = "0.9.13"
+source = "git+https://github.com/stillpost/relay#3b793fdad467ea12dc4373bbd96c4297ec72624f"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "stillpost-tui"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",

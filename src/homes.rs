@@ -141,8 +141,12 @@ pub fn publish(client: &mut Client, authority: Option<&RootAuthority>) -> Result
     // another device may have published since this store last looked, so
     // the log's latest version counts too.
     let mut version = current.map(|r| r.version + 1).unwrap_or(1);
-    if let Ok(Some(served)) = client.lookup_own(&HttpTransport::new(&homes[0])) {
-        version = version.max(served.version + 1);
+    // The home refuses a version not above every one it has seen, a
+    // staged record's included; a lookup records the highest.
+    if client.lookup_own(&HttpTransport::new(&homes[0])).is_ok() {
+        if let Some(seen) = client.latest_own_version() {
+            version = version.max(seen + 1);
+        }
     }
     // Root-signed when the phrase is held, device-signed otherwise (the
     // record then carries the roster chain).
